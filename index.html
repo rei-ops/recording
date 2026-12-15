@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#14121a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="カラオケ録音">
+<title>カラオケ録音</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <header>
+    <h1>カラオケ録音</h1>
+    <p class="sub">補正なし・生音で録ってMP3保存</p>
+  </header>
+
+  <section class="card recorder">
+    <div class="time" id="time">00:00</div>
+
+    <div class="meter" aria-label="入力レベル">
+      <div class="meter-fill" id="meterFill"></div>
+      <div class="meter-peak" id="meterPeak"></div>
+    </div>
+    <div class="meter-labels"><span>小</span><span id="clipLabel" class="clip">音割れ注意</span><span>大</span></div>
+
+    <button id="recBtn" class="rec-btn" aria-label="録音開始">
+      <span class="rec-dot"></span>
+    </button>
+    <p class="hint" id="status">赤いボタンで録音開始</p>
+  </section>
+
+  <details class="card settings" id="settings">
+    <summary>設定</summary>
+    <label class="row">
+      <span>録音後に音量を自動で最大化<small>（小さく録れても大きくして保存）</small></span>
+      <input type="checkbox" id="normalize" checked>
+    </label>
+    <label class="row">
+      <span>マイク入力の大きさ <b id="gainVal">100%</b><small>（メーターが赤くなるなら下げる）</small></span>
+      <input type="range" id="gain" min="10" max="200" step="5" value="100">
+    </label>
+    <label class="row">
+      <span>MP3の音質</span>
+      <select id="bitrate">
+        <option value="128">128kbps（小さめ）</option>
+        <option value="192" selected>192kbps（おすすめ）</option>
+        <option value="320">320kbps（最高音質）</option>
+      </select>
+    </label>
+    <label class="row">
+      <span>ステレオで録る<small>（対応スマホのみ。通常はオフでOK）</small></span>
+      <input type="checkbox" id="stereo">
+    </label>
+    <p class="note">スマホの音声補正（自動音量調整・ノイズ除去・エコー除去）は常にオフにしています。</p>
+  </details>
+
+  <section class="card list">
+    <h2>録音一覧</h2>
+    <ul id="list"></ul>
+    <p class="empty" id="empty">まだ録音はありません</p>
+  </section>
+</main>
+
+<div class="overlay" id="overlay" hidden>
+  <div class="overlay-box">
+    <p id="overlayText">MP3に変換中…</p>
+    <div class="progress"><div id="progressFill"></div></div>
+  </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,73 @@
+:root {
+  --bg: #14121a;
+  --card: #1f1c28;
+  --line: #2e2a3a;
+  --text: #f2eff8;
+  --muted: #a39db3;
+  --accent: #ff3d6e;
+  --ok: #3ddc97;
+  --warn: #ffb020;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Noto Sans JP", sans-serif;
+  -webkit-tap-highlight-color: transparent; }
+main { max-width: 520px; margin: 0 auto;
+  padding: calc(env(safe-area-inset-top) + 16px) 16px calc(env(safe-area-inset-bottom) + 32px); }
+header { text-align: center; margin-bottom: 16px; }
+h1 { font-size: 22px; margin: 8px 0 2px; }
+h2 { font-size: 16px; margin: 0 0 12px; }
+.sub { color: var(--muted); margin: 0; font-size: 13px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 18px;
+  padding: 18px; margin-bottom: 14px; }
+
+.recorder { text-align: center; }
+.time { font-size: 48px; font-variant-numeric: tabular-nums; font-weight: 300; letter-spacing: 2px; }
+.meter { position: relative; height: 14px; background: #0d0c12; border-radius: 7px;
+  overflow: hidden; margin: 14px 0 4px; }
+.meter-fill { position: absolute; inset: 0;
+  background: linear-gradient(90deg, var(--ok) 0%, var(--ok) 65%, var(--warn) 85%, var(--accent) 100%);
+  clip-path: inset(0 100% 0 0); transition: clip-path 60ms linear; }
+.meter-peak { position: absolute; top: 0; bottom: 0; width: 2px; background: #fff; left: 0; opacity: .8; }
+.meter-labels { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); }
+.clip { color: var(--accent); font-weight: 700; visibility: hidden; }
+.clip.on { visibility: visible; }
+
+.rec-btn { width: 96px; height: 96px; border-radius: 50%; border: 5px solid #fff;
+  background: transparent; margin: 20px auto 8px; display: grid; place-items: center; cursor: pointer; }
+.rec-dot { width: 70px; height: 70px; border-radius: 50%; background: var(--accent);
+  transition: all .2s ease; }
+.rec-btn.recording .rec-dot { width: 36px; height: 36px; border-radius: 8px; }
+.rec-btn:disabled { opacity: .4; }
+.hint { color: var(--muted); font-size: 13px; margin: 4px 0 0; min-height: 1.2em; }
+
+.settings summary { cursor: pointer; font-weight: 600; }
+.row { display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 12px 0; border-bottom: 1px solid var(--line); font-size: 14px; }
+.row:last-of-type { border-bottom: none; }
+.row small { display: block; color: var(--muted); font-size: 11px; margin-top: 2px; }
+.row input[type=range] { width: 45%; accent-color: var(--accent); }
+.row input[type=checkbox] { width: 22px; height: 22px; accent-color: var(--accent); flex-shrink: 0; }
+.row select { background: #0d0c12; color: var(--text); border: 1px solid var(--line);
+  border-radius: 8px; padding: 6px; font-size: 14px; }
+.note { color: var(--muted); font-size: 12px; margin: 8px 0 0; }
+
+#list { list-style: none; margin: 0; padding: 0; }
+#list li { border-top: 1px solid var(--line); padding: 12px 0; }
+#list li:first-child { border-top: none; }
+.item-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.item-name { font-weight: 600; font-size: 14px; word-break: break-all; }
+.item-meta { color: var(--muted); font-size: 12px; white-space: nowrap; }
+#list audio { width: 100%; margin: 8px 0; height: 40px; }
+.actions { display: flex; gap: 8px; }
+.actions button { flex: 1; padding: 10px 6px; border-radius: 10px; border: 1px solid var(--line);
+  background: #2a2635; color: var(--text); font-size: 13px; cursor: pointer; }
+.actions .primary { background: var(--accent); border-color: var(--accent); font-weight: 700; }
+.actions .danger { flex: 0 0 auto; padding: 10px 12px; color: var(--muted); }
+.empty { color: var(--muted); font-size: 13px; text-align: center; margin: 8px 0; }
+
+.overlay { position: fixed; inset: 0; background: rgba(0,0,0,.7); display: grid; place-items: center; z-index: 10; }
+.overlay[hidden] { display: none; }
+.overlay-box { background: var(--card); padding: 24px; border-radius: 16px; width: min(80vw, 320px); text-align: center; }
+.progress { height: 8px; background: #0d0c12; border-radius: 4px; overflow: hidden; margin-top: 12px; }
+#progressFill { height: 100%; width: 0; background: var(--accent); }
