@@ -5,7 +5,7 @@ const recBtn = $('recBtn'), statusEl = $('status'), timeEl = $('time');
 const meterFill = $('meterFill'), meterPeak = $('meterPeak'), clipLabel = $('clipLabel');
 const normalizeEl = $('normalize'), gainEl = $('gain'), gainVal = $('gainVal');
 const bitrateEl = $('bitrate'), stereoEl = $('stereo');
-const listEl = $('list'), emptyEl = $('empty');
+const listEl = $('list'), emptyEl = $('empty'), liveCanvas = $('live');
 const overlay = $('overlay'), overlayText = $('overlayText'), progressFill = $('progressFill');
 
 const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) ||
@@ -61,13 +61,24 @@ const delRec = (id) => tx('readwrite', (s) => s.delete(id));
 const allRecs = () => tx('readonly', (s) => s.getAll());
 
 /* ---------- 録音 ---------- */
-let ctx, stream, source, node, chunks, numChannels, startTime, timerId, rafId, wakeLock;
-let recording = false, peakHold = 0, clipUntil = 0;
-const levelState = { rms: 0, peak: 0 };
+// しくみ：マイクの音そのものは MediaRecorder(スマホ標準の録音機能)で記録し、
+// メーターと波形は AnalyserNode で表示だけする。停止後に音を読み直して MP3 に変換。
+let ctx, stream, source, analyser, mediaRec, recChunks, startTime, timerId, rafId, wakeLock;
+let recording = false, peakHold = 0, clipUntil = 0, maxSeen = 0, silenceWarned = false;
+const livePeaks = [];
+let timeBuf;
+
+function pickMime() {
+  const c = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'];
+  return c.find((m) => window.MediaRecorder?.isTypeSupported?.(m)) || '';
+}
 
 async function startRecording() {
   recBtn.disabled = true;
   statusEl.textContent = 'マイクを準備中…';
+  // ボタンを押した瞬間に作らないと、Android では音の処理が止まったままになることがある
+  ctx = new (window.AudioContext || window.webkitAudioContext)();
+  ctx.resume().catch(() => {});
   try {
     // ★ここがポイント：スマホの自動補正をすべてオフにする
     stream = await navigator.mediaDevices.getUserMedia({
@@ -75,14 +86,12 @@ async function startRecording() {
         echoCancellation: false,
         noiseSuppression: false,
         autoGainControl: false,
-        channelCount: stereoEl.checked ? { ideal: 2 } : 1,
-        // Chrome 旧仕様向け
-        googEchoCancellation: false, googAutoGainControl: false,
-        googNoiseSuppression: false, googHighpassFilter: false,
+        channelCount: stereoEl.checked ? { ideal: 2 } : { ideal: 1 },
       },
       video: false,
     });
   } catch (err) {
+    ctx.close().catch(() => {});
     recBtn.disabled = false;
     statusEl.textContent = err && err.name === 'NotAllowedError'
       ? 'マイクが許可されていません。Chromeのアドレスバー左のアイコン →「権限」→「マイク」を「許可」にして再読み込みしてください（画面に重なるバブル等があると許可画面が使えません）'
@@ -91,55 +100,45 @@ async function startRecording() {
     return;
   }
 
-  ctx = new (window.AudioContext || window.webkitAudioContext)();
-  if (ctx.state === 'suspended') await ctx.resume();
+  showTrackInfo(stream.getAudioTracks()[0]);
+
+  // 表示用(メーター・波形)
   source = ctx.createMediaStreamSource(stream);
-  const trackCh = stream.getAudioTracks()[0].getSettings().channelCount || 1;
-  numChannels = stereoEl.checked && trackCh >= 2 ? 2 : 1;
-  chunks = Array.from({ length: numChannels }, () => []);
+  analyser = ctx.createAnalyser();
+  analyser.fftSize = 2048;
+  source.connect(analyser);
+  timeBuf = new Float32Array(analyser.fftSize);
 
-  const onData = (bufs) => {
-    if (!recording) return;
-    for (let c = 0; c < numChannels; c++) chunks[c].push(bufs[Math.min(c, bufs.length - 1)]);
-    // レベルメーター用
-    const b = bufs[0];
-    let sum = 0, pk = 0;
-    for (let i = 0; i < b.length; i++) { const a = Math.abs(b[i]); sum += a * a; if (a > pk) pk = a; }
-    levelState.rms = Math.sqrt(sum / b.length);
-    levelState.peak = Math.max(levelState.peak, pk);
-  };
-
-  if (ctx.audioWorklet) {
-    await ctx.audioWorklet.addModule('recorder-worklet.js');
-    node = new AudioWorkletNode(ctx, 'recorder-processor', {
-      numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1],
-      channelCount: numChannels, channelCountMode: 'explicit', channelInterpretation: 'discrete',
-    });
-    node.port.onmessage = (e) => onData(e.data);
-  } else {
-    node = ctx.createScriptProcessor(4096, numChannels, 1);
-    node.onaudioprocess = (e) => {
-      const bufs = [];
-      for (let c = 0; c < e.inputBuffer.numberOfChannels; c++) bufs.push(e.inputBuffer.getChannelData(c).slice());
-      onData(bufs);
-    };
+  // 録音本体
+  const mime = pickMime();
+  recChunks = [];
+  try {
+    mediaRec = new MediaRecorder(stream, { ...(mime && { mimeType: mime }), audioBitsPerSecond: 256000 });
+  } catch {
+    mediaRec = new MediaRecorder(stream);
   }
-  // 出力はミュートしてつなぐ(スピーカーから音を出さない)
-  const mute = ctx.createGain();
-  mute.gain.value = 0;
-  source.connect(node);
-  node.connect(mute).connect(ctx.destination);
+  mediaRec.ondataavailable = (e) => { if (e.data && e.data.size) recChunks.push(e.data); };
+  mediaRec.start(1000);
 
   try { wakeLock = await navigator.wakeLock?.request('screen'); } catch {}
 
   recording = true;
+  maxSeen = 0; silenceWarned = false; livePeaks.length = 0;
   startTime = performance.now();
   recBtn.classList.add('recording');
   recBtn.setAttribute('aria-label', '録音停止');
   recBtn.disabled = false;
   statusEl.textContent = '録音中…（画面を消さずにそのままで）';
   timerId = setInterval(updateTime, 250);
-  drawMeter();
+  drawLive();
+}
+
+function showTrackInfo(track) {
+  const s = track.getSettings ? track.getSettings() : {};
+  const f = (v) => (v === false ? 'オフ✓' : v === true ? 'オン✗' : '不明');
+  $('trackInfo').textContent =
+    `実際の状態：自動音量調整 ${f(s.autoGainControl)} ／ ノイズ除去 ${f(s.noiseSuppression)} ／ エコー除去 ${f(s.echoCancellation)}` +
+    (s.sampleRate ? ` ／ ${s.sampleRate}Hz` : '') + (s.channelCount ? ` ／ ${s.channelCount}ch` : '');
 }
 
 function updateTime() {
@@ -151,32 +150,71 @@ function fmtTime(s) {
   return String(m).padStart(2, '0') + ':' + String(r).padStart(2, '0');
 }
 
-function drawMeter() {
-  // dB表示(-60dB〜0dB)
-  const toPct = (v) => Math.max(0, Math.min(100, (20 * Math.log10(v || 1e-6) + 60) / 60 * 100));
-  meterFill.style.clipPath = `inset(0 ${100 - toPct(levelState.rms * 2.5)}% 0 0)`;
-  peakHold = Math.max(peakHold * 0.97, levelState.peak);
+const toPct = (v) => Math.max(0, Math.min(100, (20 * Math.log10(v || 1e-6) + 60) / 60 * 100));
+
+function drawLive() {
+  analyser.getFloatTimeDomainData(timeBuf);
+  let sum = 0, pk = 0;
+  for (let i = 0; i < timeBuf.length; i++) { const a = Math.abs(timeBuf[i]); sum += a * a; if (a > pk) pk = a; }
+  const rms = Math.sqrt(sum / timeBuf.length);
+  maxSeen = Math.max(maxSeen, pk);
+
+  // メーター(-60dB〜0dB)
+  meterFill.style.clipPath = `inset(0 ${100 - toPct(rms * 2.5)}% 0 0)`;
+  peakHold = Math.max(peakHold * 0.97, pk);
   meterPeak.style.left = toPct(peakHold) + '%';
-  if (levelState.peak >= 0.99) clipUntil = performance.now() + 1500;
+  if (pk >= 0.99) clipUntil = performance.now() + 1500;
   clipLabel.classList.toggle('on', performance.now() < clipUntil);
-  levelState.peak = 0;
-  if (recording) rafId = requestAnimationFrame(drawMeter);
+
+  // 流れる波形
+  livePeaks.push(pk);
+  drawWave(liveCanvas, livePeaks.slice(-Math.floor(liveCanvas.clientWidth / 3)), { scrolling: true });
+
+  // 2秒たっても音がまったく来ていなければ知らせる
+  if (!silenceWarned && performance.now() - startTime > 2500 && maxSeen < 0.0005) {
+    silenceWarned = true;
+    statusEl.textContent = '⚠ マイクの音が届いていません。他のアプリがマイクを使っていないか確認してください';
+  }
+  if (recording) rafId = requestAnimationFrame(drawLive);
+}
+
+// 波形を描く(peaks は 0〜1 の配列)
+function drawWave(canvas, peaks, { scrolling = false, progress = -1 } = {}) {
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  if (canvas.width !== w * dpr || canvas.height !== h * dpr) { canvas.width = w * dpr; canvas.height = h * dpr; }
+  const g = canvas.getContext('2d');
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, w, h);
+  const mid = h / 2;
+  g.fillStyle = '#2e2a3a';
+  g.fillRect(0, mid - 0.5, w, 1);
+  if (!peaks.length) return;
+  const step = scrolling ? 3 : w / peaks.length;
+  const bar = Math.max(1, step * 0.65);
+  const x0 = scrolling ? w - peaks.length * step : 0;
+  for (let i = 0; i < peaks.length; i++) {
+    const v = Math.sqrt(Math.min(1, peaks[i])); // 小さい音も見えるように
+    const bh = Math.max(1, v * (h - 4));
+    const x = x0 + i * step;
+    g.fillStyle = peaks[i] >= 0.99 ? '#ff3d6e'
+      : progress >= 0 ? (i / peaks.length <= progress ? '#ff3d6e' : '#6b6480')
+      : '#3ddc97';
+    g.fillRect(x, mid - bh / 2, bar, bh);
+  }
 }
 
 async function stopRecording() {
   recBtn.disabled = true;
-  if (node.port) {
-    // ワークレットに残っているデータを回収
-    node.port.postMessage('flush');
-    await new Promise((r) => setTimeout(r, 150));
-  }
   recording = false;
   clearInterval(timerId);
   cancelAnimationFrame(rafId);
+
+  const stopped = new Promise((r) => { mediaRec.onstop = r; });
+  try { mediaRec.stop(); } catch {}
+  await stopped;
   stream.getTracks().forEach((t) => t.stop());
-  try { source.disconnect(); node.disconnect(); } catch {}
-  const sampleRate = ctx.sampleRate;
-  ctx.close();
+  try { source.disconnect(); } catch {}
   try { await wakeLock?.release(); } catch {}
   wakeLock = null;
   recBtn.classList.remove('recording');
@@ -185,45 +223,46 @@ async function stopRecording() {
   meterPeak.style.left = '0%';
   clipLabel.classList.remove('on');
 
-  const channels = chunks.map(concat);
-  chunks = null;
-  const len = channels[0].length;
-  if (len < sampleRate * 0.5) {
-    statusEl.textContent = '録音が短すぎました';
-    recBtn.disabled = false;
-    timeEl.textContent = '00:00';
-    return;
-  }
-
   try {
-    const blob = await encode(channels, sampleRate);
+    const raw = new Blob(recChunks, { type: mediaRec.mimeType || 'audio/webm' });
+    recChunks = null;
+    if (raw.size < 1000) throw new Error('録音データが空でした');
+    overlay.hidden = false;
+    overlayText.textContent = '録音を読み込み中…';
+    progressFill.style.width = '0%';
+    const audio = await ctx.decodeAudioData(await raw.arrayBuffer());
+    ctx.close().catch(() => {});
+    if (audio.duration < 0.5) throw new Error('録音が短すぎました');
+    const nCh = stereoEl.checked && audio.numberOfChannels >= 2 ? 2 : 1;
+    const channels = [];
+    for (let c = 0; c < nCh; c++) channels.push(audio.getChannelData(c).slice());
+
+    const { blob, peaks, silent } = await encode(channels, audio.sampleRate);
     const now = new Date();
     const rec = {
       id: now.getTime(),
       name: defaultName(now),
       date: now.toISOString(),
-      duration: len / sampleRate,
+      duration: audio.duration,
       size: blob.size,
+      peaks,
       blob,
     };
     await putRec(rec);
-    statusEl.textContent = '保存しました！下の一覧から「保存」でスマホに書き出せます';
+    statusEl.textContent = silent
+      ? '⚠ 保存しましたが、ほぼ無音でした。マイクの穴をふさいでいないか、他のアプリがマイクを使っていないか確認してください'
+      : '保存しました！下の一覧から「保存」でスマホに書き出せます';
     await renderList();
   } catch (err) {
     console.error(err);
-    statusEl.textContent = 'MP3への変換に失敗しました: ' + err.message;
+    overlay.hidden = true;
+    statusEl.textContent = '保存できませんでした: ' + err.message;
   } finally {
     recBtn.disabled = false;
     timeEl.textContent = '00:00';
+    livePeaks.length = 0;
+    drawWave(liveCanvas, []);
   }
-}
-
-function concat(list) {
-  const total = list.reduce((n, a) => n + a.length, 0);
-  const out = new Float32Array(total);
-  let o = 0;
-  for (const a of list) { out.set(a, o); o += a.length; }
-  return out;
 }
 
 function encode(channels, sampleRate) {
@@ -234,7 +273,7 @@ function encode(channels, sampleRate) {
     const w = new Worker('encoder-worker.js');
     w.onmessage = (e) => {
       if (e.data.progress != null) progressFill.style.width = (e.data.progress * 100) + '%';
-      if (e.data.done) { overlay.hidden = true; w.terminate(); resolve(e.data.blob); }
+      if (e.data.done) { overlay.hidden = true; w.terminate(); resolve(e.data); }
     };
     w.onerror = (e) => { overlay.hidden = true; w.terminate(); reject(new Error(e.message)); };
     w.postMessage({
@@ -269,6 +308,7 @@ async function renderList() {
         <span class="item-name"></span>
         <span class="item-meta">${fmtTime(Math.round(r.duration))} ・ ${(r.size / 1048576).toFixed(1)}MB</span>
       </div>
+      ${r.peaks ? '<canvas class="wave" aria-label="波形（タップで再生位置を移動）"></canvas>' : ''}
       <audio controls preload="metadata" src="${url}"></audio>
       <div class="actions">
         <button class="primary" data-act="save">保存</button>
@@ -276,6 +316,22 @@ async function renderList() {
         <button class="danger" data-act="del" aria-label="削除">削除</button>
       </div>`;
     li.querySelector('.item-name').textContent = r.name + '.mp3';
+    const cv = li.querySelector('canvas.wave');
+    if (cv) {
+      const au = li.querySelector('audio');
+      const peaks = Array.from(r.peaks);
+      const draw = () => drawWave(cv, peaks, { progress: au.duration ? au.currentTime / au.duration : 0 });
+      au.addEventListener('timeupdate', draw);
+      au.addEventListener('seeked', draw);
+      cv.addEventListener('click', (e) => {
+        const rect = cv.getBoundingClientRect();
+        const t = ((e.clientX - rect.left) / rect.width) * (au.duration || r.duration);
+        au.currentTime = Math.max(0, t);
+        if (au.paused) au.play().catch(() => {});
+      });
+      requestAnimationFrame(draw);
+      window.addEventListener('resize', draw);
+    }
     li.querySelector('[data-act=save]').onclick = () => saveFile(r);
     li.querySelector('[data-act=rename]').onclick = async () => {
       const n = prompt('ファイル名（曲名など）', r.name);

@@ -68,6 +68,18 @@ self.onmessage = (e) => {
   const end = enc.flush();
   if (end.length) parts.push(new Uint8Array(end));
 
+  // 一覧に表示する波形(調整後の音量で300本)
+  const N = 300, per = Math.max(1, Math.floor(len / N));
+  const peaks = new Float32Array(Math.min(N, Math.ceil(len / per)));
+  let rawMax = 0;
+  for (let k = 0; k < peaks.length; k++) {
+    let m = 0;
+    const s0 = k * per, s1 = Math.min(len, s0 + per);
+    for (const ch of channels) for (let i = s0; i < s1; i++) { const a = Math.abs(ch[i]); if (a > m) m = a; }
+    rawMax = Math.max(rawMax, m);
+    peaks[k] = Math.abs(softLimit(m * gain));
+  }
+
   const blob = new Blob(parts, { type: 'audio/mpeg' });
-  self.postMessage({ done: true, blob, gain });
+  self.postMessage({ done: true, blob, gain, peaks, silent: rawMax < 0.001 });
 };

@@ -17,7 +17,6 @@
 
 ## ファイル
 - `index.html` / `style.css` / `app.js` … 画面と録音処理
-- `recorder-worklet.js` … マイクの生データ取得
 - `encoder-worker.js` … 音量調整と MP3 変換
 - `vendor/lame.min.js` … MP3 エンコーダ（lamejs, LGPL）
 - `sw.js` / `manifest.webmanifest` … オフライン対応・ホーム画面追加

@@ -22,6 +22,7 @@
 
   <section class="card recorder">
     <div class="time" id="time">00:00</div>
+    <canvas class="wave-live" id="live" aria-label="録音中の波形"></canvas>
 
     <div class="meter" aria-label="入力レベル">
       <div class="meter-fill" id="meterFill"></div>
@@ -58,6 +59,7 @@
       <input type="checkbox" id="stereo">
     </label>
     <p class="note">スマホの音声補正（自動音量調整・ノイズ除去・エコー除去）は常にオフにしています。</p>
+    <p class="note" id="trackInfo">（録音を始めると、補正が本当にオフになっているかここに表示されます）</p>
   </details>
 
   <section class="card list">
