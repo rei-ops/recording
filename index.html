@@ -3,75 +3,111 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#14121a">
+<meta name="theme-color" content="#e9e6df">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="カラオケ録音">
 <title>カラオケ録音</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="preload" href="fonts/doto.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<svg class="grain" aria-hidden="true"><filter id="grainF"><feTurbulence type="fractalNoise" baseFrequency=".9" numOctaves="3" stitchTiles="stitch"/><feColorMatrix values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 .55 0"/></filter><rect width="100%" height="100%" filter="url(#grainF)"/></svg>
+
 <main>
-  <header>
-    <h1>カラオケ録音</h1>
-    <p class="sub">補正なし・生音で録ってMP3保存</p>
+  <!-- 見出し -->
+  <header class="masthead">
+    <div class="mast-top">
+      <span>VOCAL RECORDER</span>
+      <span id="today">----.--.--</span>
+    </div>
+    <h1><span class="dot">KARAOKE</span><span class="dot red">/REC</span></h1>
+    <div class="mast-bottom">
+      <span class="jp">カラオケ録音機 — 補正なし・生音でMP3保存</span>
+      <span class="dot" id="state">STBY</span>
+    </div>
   </header>
 
-  <section class="card recorder">
-    <div class="time" id="time">00:00</div>
-    <canvas class="wave-live" id="live" aria-label="録音中の波形"></canvas>
+  <!-- 01 録音 -->
+  <section class="block">
+    <div class="block-head"><span class="num dot">01</span><span class="label">録音</span><span class="rule"></span></div>
 
-    <div class="meter" aria-label="入力レベル">
-      <div class="meter-fill" id="meterFill"></div>
-      <div class="meter-peak" id="meterPeak"></div>
+    <div class="panel">
+      <div class="panel-top">
+        <span class="lamp" id="lamp"></span>
+        <span class="dot small" id="panelMode">READY</span>
+        <span class="dot small dim" id="panelSpec">MONO</span>
+      </div>
+      <div class="time dot" id="time">00:00</div>
+      <canvas class="wave-live" id="live" aria-label="録音中の波形"></canvas>
+      <div class="meter" aria-label="入力レベル">
+        <canvas id="meter"></canvas>
+        <div class="meter-scale dot"><span>-60</span><span>-40</span><span>-20</span><span>-6</span><span>0dB</span></div>
+      </div>
+      <div class="clip dot" id="clipLabel">CLIP — 音割れ注意（スマホを少し離して）</div>
     </div>
-    <div class="meter-labels"><span>小</span><span id="clipLabel" class="clip">音割れ注意</span><span>大</span></div>
 
     <button id="recBtn" class="rec-btn" aria-label="録音開始">
-      <span class="rec-dot"></span>
+      <span class="rec-icon"></span><span class="dot rec-text" id="recText">REC</span>
     </button>
-    <p class="hint" id="status">赤いボタンで録音開始</p>
+    <p class="hint" id="status">ボタンを押して録音開始</p>
+
+    <!-- データ欄 -->
+    <dl class="stats">
+      <div><dt>自動音量</dt><dd class="dot" id="stAgc">—</dd></div>
+      <div><dt>ノイズ除去</dt><dd class="dot" id="stNs">—</dd></div>
+      <div><dt>エコー除去</dt><dd class="dot" id="stEc">—</dd></div>
+      <div><dt>形式</dt><dd class="dot" id="stFmt">MP3/192</dd></div>
+    </dl>
+    <p class="note" id="trackInfo">録音を始めると、スマホの補正が本当にオフになったか上の欄に表示されます</p>
   </section>
 
-  <details class="card settings" id="settings">
-    <summary>設定</summary>
-    <label class="row">
-      <span>録音後に音量を自動で最大化<small>（小さく録れても大きくして保存）</small></span>
-      <input type="checkbox" id="normalize" checked>
-    </label>
-    <label class="row">
-      <span>マイク入力の大きさ <b id="gainVal">100%</b><small>（メーターが赤くなるなら下げる）</small></span>
-      <input type="range" id="gain" min="10" max="200" step="5" value="100">
-    </label>
-    <label class="row">
-      <span>MP3の音質</span>
-      <select id="bitrate">
-        <option value="128">128kbps（小さめ）</option>
-        <option value="192" selected>192kbps（おすすめ）</option>
-        <option value="320">320kbps（最高音質）</option>
-      </select>
-    </label>
-    <label class="row">
-      <span>ステレオで録る<small>（対応スマホのみ。通常はオフでOK）</small></span>
-      <input type="checkbox" id="stereo">
-    </label>
-    <p class="note">スマホの音声補正（自動音量調整・ノイズ除去・エコー除去）は常にオフにしています。</p>
-    <p class="note" id="trackInfo">（録音を始めると、補正が本当にオフになっているかここに表示されます）</p>
-  </details>
+  <!-- 02 設定 -->
+  <section class="block">
+    <details id="settings">
+      <summary class="block-head"><span class="num dot">02</span><span class="label">設定</span><span class="rule"></span><span class="dot tog">+</span></summary>
+      <label class="row">
+        <span>録音後に音量を自動で最大化<small>小さく録れても大きくして保存</small></span>
+        <input type="checkbox" id="normalize" checked>
+      </label>
+      <label class="row">
+        <span>手動の音量 <b class="dot" id="gainVal">100%</b><small>自動最大化をオフにした時だけ使用</small></span>
+        <input type="range" id="gain" min="10" max="200" step="5" value="100">
+      </label>
+      <label class="row">
+        <span>MP3の音質</span>
+        <select id="bitrate">
+          <option value="128">128kbps 小さめ</option>
+          <option value="192" selected>192kbps おすすめ</option>
+          <option value="320">320kbps 最高音質</option>
+        </select>
+      </label>
+      <label class="row">
+        <span>ステレオで録る<small>対応スマホのみ。通常はオフでOK</small></span>
+        <input type="checkbox" id="stereo">
+      </label>
+    </details>
+  </section>
 
-  <section class="card list">
-    <h2>録音一覧</h2>
-    <ul id="list"></ul>
+  <!-- 03 一覧 -->
+  <section class="block">
+    <div class="block-head"><span class="num dot">03</span><span class="label">アーカイブ</span><span class="rule"></span><span class="dot count" id="count">00</span></div>
+    <ol id="list"></ol>
     <p class="empty" id="empty">まだ録音はありません</p>
   </section>
+
+  <footer class="colophon">
+    <span class="dot">KARAOKE/REC</span>
+    <span>録音はこのスマホの中だけに保存されます</span>
+  </footer>
 </main>
 
 <div class="overlay" id="overlay" hidden>
   <div class="overlay-box">
-    <p id="overlayText">MP3に変換中…</p>
+    <p class="dot" id="overlayText">ENCODING…</p>
     <div class="progress"><div id="progressFill"></div></div>
   </div>
 </div>

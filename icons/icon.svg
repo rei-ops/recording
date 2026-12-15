@@ -1,6 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <rect width="512" height="512" rx="112" fill="#14121a"/>
-  <rect x="196" y="96" width="120" height="200" rx="60" fill="#ff3d6e"/>
-  <path d="M146 250a110 110 0 0 0 220 0" fill="none" stroke="#f2eff8" stroke-width="28" stroke-linecap="round"/>
-  <path d="M256 360v56M196 416h120" stroke="#f2eff8" stroke-width="28" stroke-linecap="round"/>
+  <rect width="512" height="512" fill="#e9e6df"/>
+  <rect x="40" y="40" width="432" height="432" fill="#0c0c0c"/>
+  <g fill="#241d1c">
+    <circle cx="96" cy="400" r="9"/><circle cx="128" cy="400" r="9"/><circle cx="160" cy="400" r="9"/><circle cx="192" cy="400" r="9"/><circle cx="224" cy="400" r="9"/><circle cx="256" cy="400" r="9"/><circle cx="288" cy="400" r="9"/><circle cx="320" cy="400" r="9"/><circle cx="352" cy="400" r="9"/><circle cx="384" cy="400" r="9"/><circle cx="416" cy="400" r="9"/>
+  </g>
+  <g fill="#f1ede6">
+    <circle cx="96" cy="400" r="10"/><circle cx="128" cy="400" r="10"/><circle cx="160" cy="400" r="10"/><circle cx="192" cy="400" r="10"/><circle cx="224" cy="400" r="10"/><circle cx="256" cy="400" r="10"/>
+  </g>
+  <circle cx="320" cy="400" r="10" fill="#e4251b"/>
+  <circle cx="256" cy="210" r="112" fill="#e4251b"/>
 </svg>
