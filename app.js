@@ -173,7 +173,7 @@ function drawLive() {
   // 2秒たっても音がまったく来ていなければ知らせる
   if (!silenceWarned && performance.now() - startTime > 2500 && maxSeen < 0.0005) {
     silenceWarned = true;
-    statusEl.textContent = '⚠ マイクの音が届いていません。他のアプリがマイクを使っていないか確認してください';
+    statusEl.textContent = '⚠ マイクの音が届いていません。通話中（電話・LINE通話など）は録音できません。通話や他の録音アプリを終了してください';
   }
   if (recording) rafId = requestAnimationFrame(drawLive);
 }
@@ -250,7 +250,7 @@ async function stopRecording() {
     };
     await putRec(rec);
     statusEl.textContent = silent
-      ? '⚠ 保存しましたが、ほぼ無音でした。マイクの穴をふさいでいないか、他のアプリがマイクを使っていないか確認してください'
+      ? '⚠ 保存しましたが、ほぼ無音でした。通話中ではなかったか、マイクの穴をふさいでいないか確認してください'
       : '保存しました！下の一覧から「保存」でスマホに書き出せます';
     await renderList();
   } catch (err) {
