@@ -84,7 +84,9 @@ async function startRecording() {
     });
   } catch (err) {
     recBtn.disabled = false;
-    statusEl.textContent = 'マイクを使えませんでした。ブラウザの設定でマイクを許可してください';
+    statusEl.textContent = err && err.name === 'NotAllowedError'
+      ? 'マイクが許可されていません。Chromeのアドレスバー左のアイコン →「権限」→「マイク」を「許可」にして再読み込みしてください（画面に重なるバブル等があると許可画面が使えません）'
+      : 'マイクを使えませんでした（' + (err && err.name) + '）。他のアプリでマイクを使っていたら閉じてください';
     console.error(err);
     return;
   }
