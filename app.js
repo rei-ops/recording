@@ -11,6 +11,7 @@ const overlay = $('overlay'), overlayText = $('overlayText'), progressFill = $('
 
 const RED = '#e4251b', LED_OFF = '#241d1c', LED_ON = '#f1ede6', INK = '#111111', MUTE = '#b3ada3';
 
+const calmMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) ||
   (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
@@ -41,25 +42,35 @@ function updateSettingsUI() {
   el.addEventListener('input', () => { updateSettingsUI(); saveSettings(); }));
 
 /* ---------- IndexedDB(録音をスマホ内に保持) ---------- */
-let dbp;
-function db() {
-  if (!dbp) dbp = new Promise((res, rej) => {
-    const r = indexedDB.open('karaoke-rec', 1);
-    r.onupgradeneeded = () => r.result.createObjectStore('recs', { keyPath: 'id' });
+function openStore(dbName, store, options) {
+  let dbp;
+  const open = () => (dbp ||= new Promise((res, rej) => {
+    const r = indexedDB.open(dbName, 1);
+    r.onupgradeneeded = () => r.result.createObjectStore(store, options);
     r.onsuccess = () => res(r.result);
-    r.onerror = () => rej(r.error);
-  });
-  return dbp;
+    r.onerror = () => { dbp = null; rej(r.error); };
+  }));
+  return async (mode, fn) => {
+    const d = await open();
+    return new Promise((res, rej) => {
+      const t = d.transaction(store, mode);
+      const req = fn(t.objectStore(store));
+      t.oncomplete = () => res(req && req.result);
+      t.onerror = t.onabort = () => rej(t.error || new Error('保存領域のエラー'));
+    });
+  };
 }
-async function tx(mode, fn) {
-  const d = await db();
-  return new Promise((res, rej) => {
-    const t = d.transaction('recs', mode);
-    const req = fn(t.objectStore('recs'));
-    t.oncomplete = () => res(req && req.result);
-    t.onerror = () => rej(t.error);
-  });
-}
+const tx = openStore('karaoke-rec', 'recs', { keyPath: 'id' });
+// 録音中のデータの一時置き場(MP3 の保存が終わったら消す)
+const partsTx = openStore('karaoke-parts', 'parts', { keyPath: 'key', autoIncrement: true });
+const clearParts = (session) => partsTx('readwrite', (st) => {
+  st.openCursor().onsuccess = (e) => {
+    const c = e.target.result;
+    if (!c) return;
+    if (c.value.session === session) c.delete();
+    c.continue();
+  };
+});
 const putRec = (r) => tx('readwrite', (s) => s.put(r));
 const delRec = (id) => tx('readwrite', (s) => s.delete(id));
 const allRecs = () => tx('readonly', (s) => s.getAll());
@@ -128,9 +139,17 @@ function drawLineWave(canvas, peaks, progress) {
 /* ---------- 録音 ---------- */
 // しくみ：マイクの音そのものは MediaRecorder(スマホ標準の録音機能)で記録し、
 // メーターと波形は AnalyserNode で表示だけする。停止後に音を読み直して MP3 に変換。
-let ctx, stream, source, analyser, mediaRec, recChunks, startTime, timerId, rafId, wakeLock;
-let recording = false, peakHold = 0, clipUntil = 0, maxSeen = 0, silenceWarned = false;
-let livePeaks = [], timeBuf, colAcc = 0, colPeak = 0;
+const SAMPLE_RATE = 48000; // MP3 が対応する値に固定(96kHz などの機器でも変換できるように)
+const LONG_REC_SEC = 15 * 60;
+let ctx, stream, source, analyser, mediaRec, session, startTime, timerId, rafId, wakeLock, releaseLock, lockDone;
+let recording = false, busy = false, peakHold = 0, clipUntil = 0, maxSeen = 0;
+let silenceWarned = false, longWarned = false, clipCols = 0, totalCols = 0;
+let livePeaks = [], timeBuf, colAcc = 0, colPeak = 0, lastFrame = 0;
+
+function setStatus(msg, warn = false) {
+  statusEl.textContent = msg;
+  statusEl.classList.toggle('warn', warn);
+}
 
 function pickMime() {
   const c = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'];
@@ -138,6 +157,7 @@ function pickMime() {
 }
 
 function setMode(rec) {
+  document.body.classList.toggle('is-recording', rec);
   recBtn.classList.toggle('recording', rec);
   recBtn.setAttribute('aria-label', rec ? '録音停止' : '録音開始');
   recText.textContent = rec ? 'STOP' : 'REC';
@@ -148,13 +168,40 @@ function setMode(rec) {
   panelMode.textContent = rec ? 'RECORDING' : 'READY';
 }
 
+async function keepScreenOn() {
+  try { wakeLock = await navigator.wakeLock?.request('screen'); } catch {}
+  if (!recording) letScreenOff();
+}
+function letScreenOff() {
+  wakeLock?.release().catch(() => {});
+  wakeLock = null;
+}
+
+// 別のタブが、録音中のデータを「途中で終わった録音」と間違えないための目印
+function holdLock() {
+  lockDone = navigator.locks?.request('karaoke-recording', () => new Promise((r) => { releaseLock = r; })).catch(() => {});
+}
+
+function cleanupAudio() {
+  clearInterval(timerId);
+  cancelAnimationFrame(rafId);
+  stream?.getTracks().forEach((t) => t.stop());
+  try { source?.disconnect(); } catch {}
+  ctx?.close().catch(() => {});
+  stream = source = ctx = null;
+  letScreenOff();
+}
+
 async function startRecording() {
+  if (busy || recording) return;
+  busy = true;
   recBtn.disabled = true;
-  statusEl.textContent = 'マイクを準備中…';
-  // ボタンを押した瞬間に作らないと、Android では音の処理が止まったままになることがある
-  ctx = new (window.AudioContext || window.webkitAudioContext)();
-  ctx.resume().catch(() => {});
+  currentAudio?.pause(); // 再生中の音が録音に入らないように
+  setStatus('マイクを準備中…');
   try {
+    // ボタンを押した瞬間に作らないと、Android では音の処理が止まったままになることがある
+    ctx = new (window.AudioContext || window.webkitAudioContext)();
+    ctx.resume().catch(() => {});
     // ★ここがポイント：スマホの自動補正をすべてオフにする
     stream = await navigator.mediaDevices.getUserMedia({
       audio: {
@@ -165,46 +212,62 @@ async function startRecording() {
       },
       video: false,
     });
+    const track = stream.getAudioTracks()[0];
+    showTrackInfo(track);
+    track.addEventListener('mute', () => {
+      if (recording) setStatus('⚠ マイクが一時的に止められています。電話や他のアプリを確認してください', true);
+    });
+    track.addEventListener('unmute', () => {
+      if (recording) setStatus('録音中…アプリを開いたままにしてください');
+    });
+
+    // 表示用(メーター・波形)
+    source = ctx.createMediaStreamSource(stream);
+    analyser = ctx.createAnalyser();
+    analyser.fftSize = 2048;
+    source.connect(analyser);
+    timeBuf = new Float32Array(analyser.fftSize);
+
+    // 録音本体。1秒ごとにスマホ内へ書き込むので、途中でアプリが落ちても復元できる
+    const mime = pickMime();
+    try {
+      mediaRec = new MediaRecorder(stream, { ...(mime && { mimeType: mime }), audioBitsPerSecond: 256000 });
+    } catch {
+      mediaRec = new MediaRecorder(stream);
+    }
+    const s = session = { id: Date.now(), type: mediaRec.mimeType || mime, stereo: stereoEl.checked, chunks: [], writes: [] };
+    mediaRec.ondataavailable = (e) => {
+      if (!e.data?.size) return;
+      s.chunks.push(e.data);
+      s.writes.push(partsTx('readwrite', (st) => st.add({ session: s.id, type: s.type, stereo: s.stereo, blob: e.data })).catch(() => {}));
+    };
+    // 停止ボタンでも、着信などでマイクが切れたときでも、必ずここで保存に進む
+    mediaRec.onstop = () => finishRecording(s);
+    mediaRec.start(1000);
   } catch (err) {
-    ctx.close().catch(() => {});
-    recBtn.disabled = false;
-    statusEl.textContent = err && err.name === 'NotAllowedError'
-      ? 'マイクが許可されていません。Chromeのアドレスバー左のアイコン →「権限」→「マイク」を「許可」にして再読み込みしてください（画面に重なるバブル等があると許可画面が使えません）'
-      : 'マイクを使えませんでした（' + (err && err.name) + '）。他のアプリでマイクを使っていたら閉じてください';
     console.error(err);
+    cleanupAudio();
+    busy = false;
+    recBtn.disabled = false;
+    setStatus(err.name === 'NotAllowedError'
+      ? 'マイクが許可されていません。ブラウザのサイト設定で「マイク」を「許可」にして再読み込みしてください（画面に重なるバブル等があると許可画面が使えません）'
+      : err.name === 'NotFoundError' ? 'マイクが見つかりませんでした'
+      : `マイクを使えませんでした（${err.name}）。他のアプリでマイクを使っていたら閉じてください`, true);
     return;
   }
 
-  showTrackInfo(stream.getAudioTracks()[0]);
-
-  // 表示用(メーター・波形)
-  source = ctx.createMediaStreamSource(stream);
-  analyser = ctx.createAnalyser();
-  analyser.fftSize = 2048;
-  source.connect(analyser);
-  timeBuf = new Float32Array(analyser.fftSize);
-
-  // 録音本体
-  const mime = pickMime();
-  recChunks = [];
-  try {
-    mediaRec = new MediaRecorder(stream, { ...(mime && { mimeType: mime }), audioBitsPerSecond: 256000 });
-  } catch {
-    mediaRec = new MediaRecorder(stream);
-  }
-  mediaRec.ondataavailable = (e) => { if (e.data && e.data.size) recChunks.push(e.data); };
-  mediaRec.start(1000);
-
-  try { wakeLock = await navigator.wakeLock?.request('screen'); } catch {}
-
   recording = true;
-  maxSeen = 0; silenceWarned = false; livePeaks = []; colAcc = 0; colPeak = 0;
   startTime = performance.now();
+  maxSeen = 0; peakHold = 0; clipUntil = 0; clipCols = 0; totalCols = 0; silenceWarned = false; longWarned = false;
+  livePeaks = []; colAcc = 0; colPeak = 0; lastFrame = startTime;
+  holdLock();
+  keepScreenOn();
   setMode(true);
-  recBtn.disabled = false;
-  statusEl.textContent = '録音中…画面を消さずにそのままで';
+  setStatus('録音中…アプリを開いたままにしてください');
   timerId = setInterval(updateTime, 250);
   drawLive();
+  busy = false;
+  recBtn.disabled = false;
 }
 
 function showTrackInfo(track) {
@@ -212,21 +275,26 @@ function showTrackInfo(track) {
   const put = (id, v) => {
     const el = $(id);
     el.textContent = v === false ? 'OFF' : v === true ? 'ON' : '—';
-    el.className = 'dot ' + (v === false ? 'ok' : v === true ? 'ng' : '');
+    el.className = 'dot ' + (v === true ? 'ng' : '');
   };
   put('stAgc', s.autoGainControl);
   put('stNs', s.noiseSuppression);
   put('stEc', s.echoCancellation);
-  $('panelSpec').textContent = (s.sampleRate ? Math.round(s.sampleRate / 1000) + 'K / ' : '') + ((s.channelCount || 1) >= 2 && stereoEl.checked ? 'STEREO' : 'MONO');
-  const anyOn = [s.autoGainControl, s.noiseSuppression, s.echoCancellation].includes(true);
-  $('trackInfo').textContent = anyOn
+  $('panelSpec').textContent = stereoEl.checked && (s.channelCount || 1) >= 2 ? 'STEREO' : 'MONO';
+  const all = [s.autoGainControl, s.noiseSuppression, s.echoCancellation];
+  $('trackInfo').textContent = all.includes(true)
     ? 'このスマホでは一部の補正をオフにできませんでした（赤い項目）'
-    : 'スマホの補正はオフになっています' + (s.sampleRate ? `（${s.sampleRate}Hz / ${s.channelCount || 1}ch）` : '');
+    : all.every((v) => v === false) ? 'スマホの補正はすべてオフになっています'
+    : '「—」の項目は、オフになったかをこのブラウザでは確認できません';
 }
 
 function updateTime() {
   const s = Math.floor((performance.now() - startTime) / 1000);
   timeEl.textContent = fmtTime(s);
+  if (!longWarned && s >= LONG_REC_SEC) {
+    longWarned = true;
+    setStatus('録音が長くなっています。長すぎるとMP3に変換できないことがあるので、1曲ごとに区切るのがおすすめです', true);
+  }
 }
 function fmtTime(s) {
   const m = Math.floor(s / 60), r = Math.floor(s % 60);
@@ -234,104 +302,142 @@ function fmtTime(s) {
 }
 
 function drawLive() {
+  if (!recording) return;
+  rafId = requestAnimationFrame(drawLive);
   analyser.getFloatTimeDomainData(timeBuf);
-  let sum = 0, pk = 0;
-  for (let i = 0; i < timeBuf.length; i++) { const a = Math.abs(timeBuf[i]); sum += a * a; if (a > pk) pk = a; }
-  const rms = Math.sqrt(sum / timeBuf.length);
+  let pk = 0;
+  for (let i = 0; i < timeBuf.length; i++) { const a = Math.abs(timeBuf[i]); if (a > pk) pk = a; }
   maxSeen = Math.max(maxSeen, pk);
 
-  peakHold = Math.max(peakHold * 0.97, pk);
-  drawMeter(rms * 2.5, peakHold);
-  if (pk >= 0.99) clipUntil = performance.now() + 1500;
-  clipLabel.classList.toggle('on', performance.now() < clipUntil);
+  const now = performance.now();
+  const dt = Math.min(200, now - lastFrame);
+  lastFrame = now;
+  peakHold = Math.max(peakHold * Math.pow(0.16, dt / 1000), pk);
+  drawMeter(pk, peakHold);
+  if (pk >= 0.99) clipUntil = now + 1500;
+  clipLabel.classList.toggle('on', now < clipUntil);
 
-  // 4フレームで1列ぶん進める(点が流れる速さ)
+  // 約1/15秒で1列ぶん進める(120Hz画面でも同じ速さ)
   colPeak = Math.max(colPeak, pk);
-  if (++colAcc >= 4) { livePeaks.push(colPeak); colAcc = 0; colPeak = 0; if (livePeaks.length > 400) livePeaks.shift(); }
-  drawLedWave(liveCanvas, livePeaks);
-
-  // 2秒たっても音がまったく来ていなければ知らせる
-  if (!silenceWarned && performance.now() - startTime > 2500 && maxSeen < 0.0005) {
-    silenceWarned = true;
-    statusEl.textContent = '⚠ マイクの音が届いていません。通話中（電話・LINE通話など）は録音できません。通話や他の録音アプリを終了してください';
+  colAcc += dt;
+  if (colAcc >= 66) {
+    livePeaks.push(colPeak);
+    totalCols++;
+    if (colPeak >= 0.99) clipCols++;
+    colAcc = 0; colPeak = 0;
+    if (livePeaks.length > 400) livePeaks.shift();
+    drawLedWave(liveCanvas, livePeaks);
   }
-  if (recording) rafId = requestAnimationFrame(drawLive);
+
+  // しばらくたっても音がまったく来ていなければ知らせる
+  if (!silenceWarned && now - startTime > 2500 && maxSeen < 0.0005) {
+    silenceWarned = true;
+    setStatus('⚠ マイクの音が届いていません。通話中（電話・LINE通話など）は録音できません。通話や他の録音アプリを終了してください', true);
+  } else if (silenceWarned && maxSeen >= 0.0005) {
+    silenceWarned = false;
+    setStatus('録音中…アプリを開いたままにしてください');
+  }
 }
 
-async function stopRecording() {
+function stopRecording() {
+  if (!recording || busy) return;
+  busy = true;
+  recBtn.disabled = true;
+  stoppedByUser = true;
+  if (mediaRec.state !== 'inactive') mediaRec.stop(); // 続きは onstop → finishRecording
+}
+let stoppedByUser = false;
+
+async function finishRecording(s) {
+  const interrupted = !stoppedByUser;
+  stoppedByUser = false;
+  busy = true;
   recBtn.disabled = true;
   recording = false;
-  clearInterval(timerId);
-  cancelAnimationFrame(rafId);
-
-  const stopped = new Promise((r) => { mediaRec.onstop = r; });
-  try { mediaRec.stop(); } catch {}
-  await stopped;
-  stream.getTracks().forEach((t) => t.stop());
-  try { source.disconnect(); } catch {}
-  try { await wakeLock?.release(); } catch {}
-  wakeLock = null;
+  cleanupAudio();
   setMode(false);
   drawMeter(0, 0);
   clipLabel.classList.remove('on');
+  const clippy = totalCols > 30 && clipCols / totalCols > 0.05;
 
   try {
-    const raw = new Blob(recChunks, { type: mediaRec.mimeType || 'audio/webm' });
-    recChunks = null;
-    if (raw.size < 1000) throw new Error('録音データが空でした');
-    overlay.hidden = false;
-    overlayText.textContent = 'LOADING…';
-    progressFill.style.width = '0%';
-    const audio = await ctx.decodeAudioData(await raw.arrayBuffer());
-    ctx.close().catch(() => {});
-    if (audio.duration < 0.5) throw new Error('録音が短すぎました');
-    const nCh = stereoEl.checked && audio.numberOfChannels >= 2 ? 2 : 1;
-    const channels = [];
-    for (let c = 0; c < nCh; c++) channels.push(audio.getChannelData(c).slice());
-
-    const { blob, peaks, silent } = await encode(channels, audio.sampleRate);
-    const now = new Date();
-    const rec = {
-      id: now.getTime(),
-      name: defaultName(now),
-      date: now.toISOString(),
-      duration: audio.duration,
-      size: blob.size,
-      bitrate: Number(bitrateEl.value),
-      peaks,
-      blob,
-    };
-    await putRec(rec);
-    statusEl.textContent = silent
-      ? '⚠ 保存しましたが、ほぼ無音でした。通話中ではなかったか、マイクの穴をふさいでいないか確認してください'
-      : '保存しました。下のアーカイブの「保存」でスマホに書き出せます';
+    await Promise.all(s.writes);
+    const { silent, id } = await convertAndSave(s.chunks, s.type, s.stereo, new Date(s.id));
+    await clearParts(s.id);
+    if (silent) setStatus('⚠ 保存しましたが、ほぼ無音でした。通話中ではなかったか、マイクの穴をふさいでいないか確認してください', true);
+    else if (interrupted) setStatus('⚠ 着信などでマイクが切れたため、そこまでの録音を保存しました', true);
+    else if (clippy) setStatus('保存しました。音割れが多めなので、次はスマホをスピーカーから離してみてください', true);
+    else setStatus('録音できました。下の「保存」でスマホに書き出せます');
     await renderList();
+    listEl.querySelector(`[data-id="${id}"]`)?.scrollIntoView({ behavior: calmMotion.matches ? 'auto' : 'smooth', block: 'nearest' });
   } catch (err) {
     console.error(err);
-    overlay.hidden = true;
-    statusEl.textContent = '保存できませんでした: ' + err.message;
+    if (err.tooShort) {
+      await clearParts(s.id).catch(() => {});
+      setStatus(maxSeen < 0.0005 && performance.now() - startTime > 2000
+        ? '⚠ マイクの音が届いていなかったため、保存できませんでした。通話中でないか確認してください'
+        : '録音が短すぎました。もう一度お試しください', true);
+    } else {
+      setStatus('保存できませんでした: ' + errorText(err), true);
+    }
   } finally {
+    releaseLock?.();
+    releaseLock = null;
+    await lockDone;
+    overlay.hidden = true;
+    busy = false;
     recBtn.disabled = false;
     timeEl.textContent = '00:00';
     livePeaks = [];
     drawLedWave(liveCanvas, livePeaks);
+    showRecovery().catch(console.error);
   }
 }
 
-function encode(channels, sampleRate) {
+function errorText(err) {
+  return err.name === 'QuotaExceededError'
+    ? 'スマホの空き容量が足りません。不要な録音を削除してください' : err.message;
+}
+
+// 録音データを読み直し、音量を整えて MP3 としてアプリ内に保存する
+async function convertAndSave(chunks, type, stereo, date) {
+  const tooShort = () => Object.assign(new Error('録音が短すぎました'), { tooShort: true });
+  if (!chunks.length) throw tooShort();
+  overlay.hidden = false;
+  overlayText.textContent = '読み込み中…';
+  progressFill.style.width = '0%';
+  const raw = new Blob(chunks, { type: type || 'audio/webm' });
+  const Offline = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+  const audio = await new Offline(1, 1, SAMPLE_RATE).decodeAudioData(await raw.arrayBuffer());
+  if (audio.duration < 0.5) throw tooShort();
+
+  const L = audio.getChannelData(0).slice();
+  const channels = [L];
+  if (audio.numberOfChannels >= 2) {
+    const R = audio.getChannelData(1);
+    if (stereo) channels.push(R.slice());
+    else for (let i = 0; i < L.length; i++) L[i] = (L[i] + R[i]) / 2; // 左右を混ぜてモノラルに
+  }
+
+  const bitrate = Number(bitrateEl.value);
+  const duration = audio.duration;
+  const { blob, peaks, silent } = await encode(channels, audio.sampleRate, bitrate);
+  const id = date.getTime();
+  await putRec({ id, name: defaultName(date), date: date.toISOString(), duration, size: blob.size, bitrate, peaks, blob, exported: false });
+  return { silent, id };
+}
+
+function encode(channels, sampleRate, bitrate) {
   return new Promise((resolve, reject) => {
-    overlay.hidden = false;
-    overlayText.textContent = 'ENCODING MP3…';
-    progressFill.style.width = '0%';
+    overlayText.textContent = 'MP3に変換中…';
     const w = new Worker('encoder-worker.js');
     w.onmessage = (e) => {
       if (e.data.progress != null) progressFill.style.width = (e.data.progress * 100) + '%';
-      if (e.data.done) { overlay.hidden = true; w.terminate(); resolve(e.data); }
+      if (e.data.done) { w.terminate(); resolve(e.data); }
     };
-    w.onerror = (e) => { overlay.hidden = true; w.terminate(); reject(new Error(e.message)); };
+    w.onerror = (e) => { w.terminate(); reject(new Error(e.message || '変換処理を開始できませんでした')); };
     w.postMessage({
-      channels, sampleRate,
-      bitrate: Number(bitrateEl.value),
+      channels, sampleRate, bitrate,
       normalize: normalizeEl.checked,
       manualGain: Number(gainEl.value) / 100,
     }, channels.map((c) => c.buffer));
@@ -344,6 +450,50 @@ function defaultName(d) {
 }
 
 recBtn.addEventListener('click', () => (recording ? stopRecording() : startRecording()));
+
+// 別アプリから戻ったら、画面の点灯とメーターを再開
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible' || !recording) return;
+  ctx?.resume().catch(() => {});
+  keepScreenOn();
+});
+// 録音中・変換中にうっかり閉じるのを防ぐ
+window.addEventListener('beforeunload', (e) => { if (recording || !overlay.hidden) { e.preventDefault(); e.returnValue = ''; } });
+
+/* ---------- 途中で終わった録音の復元 ---------- */
+let recoverable = [];
+async function showRecovery() {
+  // 別のタブで録音中なら、そのデータには触らない
+  const held = (await navigator.locks?.query())?.held?.some((l) => l.name === 'karaoke-recording');
+  recoverable = recording || held ? [] : await partsTx('readonly', (st) => st.getAll());
+  $('recover').hidden = !recoverable.length;
+}
+$('recoverBtn').addEventListener('click', async () => {
+  if (busy || recording || !recoverable.length) return;
+  busy = true;
+  recBtn.disabled = true;
+  const first = recoverable[0];
+  const chunks = recoverable.filter((p) => p.session === first.session).map((p) => p.blob);
+  try {
+    await convertAndSave(chunks, first.type, first.stereo, new Date(first.session));
+    await clearParts(first.session);
+    setStatus('途中で終わった録音を復元しました');
+    await renderList();
+  } catch (err) {
+    console.error(err);
+    setStatus('復元できませんでした: ' + errorText(err), true);
+  } finally {
+    overlay.hidden = true;
+    busy = false;
+    recBtn.disabled = false;
+    showRecovery().catch(console.error);
+  }
+});
+$('discardBtn').addEventListener('click', async () => {
+  if (!recoverable.length || !confirm('途中で終わった録音を破棄しますか？元に戻せません。')) return;
+  await clearParts(recoverable[0].session);
+  showRecovery();
+});
 
 /* ---------- アーカイブ ---------- */
 const urls = [];
@@ -363,12 +513,13 @@ async function renderList() {
     urls.push(url);
     const d = new Date(r.date);
     const li = document.createElement('li');
+    li.dataset.id = r.id;
     li.innerHTML = `
       <div class="item-head">
         <span class="item-idx dot">${String(recs.length - idx).padStart(2, '0')}</span>
         <span class="item-name"></span>
         <span class="item-meta">${d.getFullYear()}.${String(d.getMonth() + 1).padStart(2, '0')}.${String(d.getDate()).padStart(2, '0')}
-          ／ ${fmtTime(r.duration)} ／ ${(r.size / 1048576).toFixed(1)}MB${r.bitrate ? ' ／ ' + r.bitrate + 'kbps' : ''}</span>
+          ／ ${fmtTime(r.duration)} ／ ${(r.size / 1048576).toFixed(1)}MB${r.bitrate ? ' ／ ' + r.bitrate + 'kbps' : ''}${r.exported === false ? ' <b class="unsaved">未保存</b>' : ''}</span>
       </div>
       <div class="player">
         <button class="play" aria-label="再生"></button>
@@ -377,6 +528,7 @@ async function renderList() {
       </div>
       <div class="actions">
         <button class="primary" data-act="save">保存</button>
+        ${canShare ? '<button data-act="share">共有</button>' : ''}
         <button data-act="rename">名前変更</button>
         <button class="danger" data-act="del">削除</button>
       </div>`;
@@ -400,6 +552,7 @@ async function renderList() {
     au.addEventListener('pause', () => { playBtn.classList.remove('on'); playBtn.setAttribute('aria-label', '再生'); });
     au.addEventListener('ended', () => { au.currentTime = 0; draw(); });
     const play = () => {
+      if (recording || busy) return; // 録音に再生音が入らないように
       if (currentAudio && currentAudio !== au) currentAudio.pause();
       currentAudio = au;
       au.play().catch(() => {});
@@ -412,38 +565,61 @@ async function renderList() {
       if (au.paused) play();
     });
 
-    li.querySelector('[data-act=save]').onclick = () => saveFile(r);
+    li.querySelector('[data-act=save]').onclick = () => saveFile(r, li);
+    const shareBtn = li.querySelector('[data-act=share]');
+    if (shareBtn) shareBtn.onclick = () => shareFile(r, li);
     li.querySelector('[data-act=rename]').onclick = async () => {
-      const n = prompt('ファイル名（曲名など）', r.name);
-      if (n && n.trim()) {
-        r.name = n.trim().replace(/[\\/:*?"<>|]/g, '_').replace(/\.mp3$/i, '');
+      const n = prompt('ファイル名（曲名など）', r.name)?.replace(/\.mp3\s*$/i, '').replace(/[\\/:*?"<>|]/g, '_').trim();
+      if (n) {
+        r.name = n;
         await putRec(r);
         renderList();
       }
     };
     li.querySelector('[data-act=del]').onclick = async () => {
-      if (confirm(`「${r.name}」を削除しますか？`)) { await delRec(r.id); renderList(); }
+      if (confirm(`「${r.name}」を削除しますか？元に戻せません。`)) { await delRec(r.id); renderList(); }
     };
     listEl.appendChild(li);
   });
   requestAnimationFrame(() => redraws.forEach((f) => f()));
 }
 
-async function saveFile(r) {
-  const filename = r.name + '.mp3';
-  const file = new File([r.blob], filename, { type: 'audio/mpeg' });
-  // iPhoneは共有シートの「"ファイル"に保存」が確実
-  if (isIOS && navigator.canShare?.({ files: [file] })) {
-    try { await navigator.share({ files: [file], title: filename }); return; }
-    catch (e) { if (e.name === 'AbortError') return; }
+const canShare = (() => {
+  try { return !!navigator.canShare?.({ files: [new File(['x'], 'x.mp3', { type: 'audio/mpeg' })] }); } catch { return false; }
+})();
+
+async function markExported(r, li) {
+  li.querySelector('.unsaved')?.remove();
+  if (r.exported === false) { r.exported = true; await putRec(r).catch(console.error); }
+}
+
+// 共有シートを開く。開けなかったときだけ false
+async function shareFile(r, li) {
+  const file = new File([r.blob], r.name + '.mp3', { type: 'audio/mpeg' });
+  try {
+    await navigator.share({ files: [file] });
+    await markExported(r, li);
+    return true;
+  } catch (e) {
+    if (e.name === 'AbortError') return true;
+    console.error(e);
+    setStatus('共有できませんでした。「保存」をお試しください', true);
+    return false;
   }
+}
+
+async function saveFile(r, li) {
+  // iPhoneは共有シートの「"ファイル"に保存」が確実
+  if (isIOS && canShare && await shareFile(r, li)) return;
   const a = document.createElement('a');
   a.href = URL.createObjectURL(r.blob);
-  a.download = filename;
+  a.download = r.name + '.mp3';
   document.body.appendChild(a);
   a.click();
   a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  setStatus(`「${r.name}.mp3」を書き出しました。スマホの「ダウンロード」を確認してください`);
+  await markExported(r, li);
 }
 
 /* ---------- 起動 ---------- */
@@ -452,14 +628,15 @@ async function saveFile(r) {
   $('today').textContent = `${d.getFullYear()}.${String(d.getMonth() + 1).padStart(2, '0')}.${String(d.getDate()).padStart(2, '0')}`;
 }
 loadSettings();
-renderList();
+renderList().catch((e) => { console.error(e); setStatus('録音一覧を読み込めませんでした: ' + e.message, true); });
+showRecovery().catch(console.error);
 const idle = () => { drawLedWave(liveCanvas, livePeaks); drawMeter(0, 0); redraws.forEach((f) => f()); };
 idle();
 window.addEventListener('resize', idle);
 document.fonts?.ready.then(idle);
 navigator.storage?.persist?.();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
-if (!navigator.mediaDevices?.getUserMedia) {
-  statusEl.textContent = 'このブラウザでは録音できません（https で開いているか確認してください）';
+if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
+  setStatus('このブラウザでは録音できません。ChromeかSafariの最新版で開いてください', true);
   recBtn.disabled = true;
 }

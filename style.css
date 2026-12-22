@@ -1,18 +1,20 @@
 @font-face {
   font-family: "Doto";
   src: url("fonts/doto.woff2") format("woff2");
+  font-weight: 100 900;
   font-display: swap;
 }
 @font-face {
   font-family: "DotGothic16";
   src: url("fonts/dotgothic16-subset.woff2") format("woff2");
+  font-weight: 100 900;
   font-display: swap;
 }
 
 :root {
   --paper: #e9e6df;
   --ink: #111111;
-  --mute: #6d6a64;
+  --mute: #5c5953;
   --line: #111111;
   --red: #e4251b;
   --panel: #0c0c0c;
@@ -26,16 +28,16 @@ html, body { margin: 0; background: var(--paper); color: var(--ink); font-family
 body { min-height: 100vh; }
 
 /* 紙のざらつき */
-.grain { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none;
-  opacity: .22; mix-blend-mode: multiply; z-index: 50; }
+.grain { position: fixed; inset: 0; pointer-events: none; z-index: 50; background: url("icons/grain.png") 0 0 / 80px; }
 
 main { max-width: 560px; margin: 0 auto;
   padding: calc(env(safe-area-inset-top) + 14px) 16px calc(env(safe-area-inset-bottom) + 28px); }
 
-.dot { font-family: var(--dot); font-weight: 700; letter-spacing: .04em; }
-.dot:lang(ja), .jp-dot { font-family: "DotGothic16", var(--dot); }
+.dot { font-family: "DotGothic16", var(--dot); font-weight: 400; letter-spacing: .04em; }
+/* 小さい文字は読みやすいドット書体、大きい文字は丸い点の書体 */
+h1 .dot, .time, .rec-text { font-family: var(--dot); font-weight: 900; }
 .red { color: var(--red); }
-.dim { color: #5b5552; }
+.dim { color: #9a928d; }
 
 /* ---------- 見出し ---------- */
 .masthead { border-top: 6px solid var(--ink); border-bottom: 2px solid var(--ink); padding: 8px 0 10px; }
@@ -76,7 +78,8 @@ details[open] .tog { transform: rotate(45deg); }
 .wave-live { display: block; width: 100%; height: 84px; }
 .meter { margin-top: 10px; }
 .meter canvas { display: block; width: 100%; height: 12px; }
-.meter-scale { display: flex; justify-content: space-between; font-size: 10px; color: #7b7470; margin-top: 3px; }
+.meter-scale { position: relative; height: 14px; font-size: 11px; color: #9a928d; margin-top: 3px; }
+.meter-scale span { position: absolute; }
 .clip { font-size: 11px; color: var(--red); margin-top: 6px; visibility: hidden; font-family: "DotGothic16", var(--dot); font-weight: 400; }
 .clip.on { visibility: visible; }
 
@@ -98,7 +101,7 @@ details[open] .tog { transform: rotate(45deg); }
 .stats div { padding: 8px 6px 8px 0; border-right: 1px solid var(--ink); }
 .stats div + div { padding-left: 8px; }
 .stats div:last-child { border-right: none; }
-.stats dt { font-size: 10px; letter-spacing: .06em; color: var(--mute); }
+.stats dt { font-size: 11px; letter-spacing: .06em; color: var(--mute); }
 .stats dd { margin: 4px 0 0; font-size: 20px; line-height: 1; }
 .stats dd.ok { color: var(--ink); }
 .stats dd.ng { color: var(--red); }
@@ -111,13 +114,14 @@ details[open] .tog { transform: rotate(45deg); }
 .row small { display: block; color: var(--mute); font-size: 11px; margin-top: 3px; }
 .row b { font-size: 16px; margin-left: 4px; }
 .row input[type=checkbox] { appearance: none; -webkit-appearance: none; flex-shrink: 0; margin: 0;
-  width: 46px; height: 24px; border: 2px solid var(--ink); background: var(--paper); position: relative; cursor: pointer; }
+  width: 46px; height: 24px;  border: 2px solid var(--ink); background: var(--paper); position: relative; cursor: pointer; }
 .row input[type=checkbox]::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; background: var(--ink); transition: left .12s; }
 .row input[type=checkbox]:checked { background: var(--red); }
 .row input[type=checkbox]:checked::after { left: 24px; background: #fff; box-shadow: 0 0 0 2px var(--ink); }
 .row input[type=range] { width: 42%; accent-color: var(--red); }
 .row select { appearance: none; -webkit-appearance: none; background: var(--paper); color: var(--ink);
-  border: 2px solid var(--ink); border-radius: 0; padding: 6px 10px; font: 13px var(--sans); }
+  border: 2px solid var(--ink); border-radius: 0; padding: 10px 30px 10px 12px; font: 16px var(--sans);
+  background: var(--paper) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='7'%3E%3Cpath d='M0 0h10L5 7z' fill='%23111'/%3E%3C/svg%3E") right 11px center no-repeat; }
 
 /* ---------- アーカイブ ---------- */
 #list { list-style: none; margin: 0; padding: 0; border-top: 2px solid var(--ink); }
@@ -145,7 +149,7 @@ canvas.wave { display: block; width: 100%; height: 44px; cursor: pointer; }
 .empty { color: var(--mute); font-size: 13px; padding: 16px 0; margin: 0; border-bottom: 1px solid var(--ink); }
 
 .colophon { display: flex; justify-content: space-between; gap: 12px; margin-top: 28px; padding-top: 8px;
-  border-top: 6px solid var(--ink); font-size: 10px; color: var(--mute); }
+  border-top: 6px solid var(--ink); font-size: 11px; color: var(--mute); }
 .colophon .dot { color: var(--ink); font-size: 12px; }
 
 /* ---------- 変換中 ---------- */
@@ -156,3 +160,18 @@ canvas.wave { display: block; width: 100%; height: 44px; cursor: pointer; }
 .overlay-box p { margin: 0; font-size: 20px; }
 .progress { height: 10px; border: 1px solid #555; margin-top: 14px; }
 #progressFill { height: 100%; width: 0; background: var(--red); }
+
+/* ---------- 状態表示・操作性 ---------- */
+[hidden] { display: none !important; }
+.hint.warn { border-left: 4px solid var(--red); padding-left: 10px; font-weight: 700; }
+.unsaved { color: var(--red); margin-left: 4px; white-space: nowrap; }
+.recover { border: 2px solid var(--red); padding: 12px; margin-top: 14px; font-size: 13px; line-height: 1.6; }
+.recover p { margin: 0; }
+.actions button { min-height: 46px; padding-left: 4px; padding-right: 4px; }
+.block-head { min-height: 32px; }
+summary.block-head { min-height: 48px; margin-bottom: 0; }
+/* 録音中は一覧と設定を触れなくして、誤操作を防ぐ */
+.is-recording .archive, .is-recording .prefs { opacity: .35; pointer-events: none; }
+button, summary, input, select { touch-action: manipulation; }
+:focus-visible { outline: 3px solid var(--red); outline-offset: 3px; }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
