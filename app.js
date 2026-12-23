@@ -5,7 +5,7 @@ const recBtn = $('recBtn'), recText = $('recText'), statusEl = $('status'), time
 const meterCanvas = $('meter'), clipLabel = $('clipLabel'), lamp = $('lamp');
 const stateEl = $('state'), panelMode = $('panelMode');
 const normalizeEl = $('normalize'), gainEl = $('gain'), gainVal = $('gainVal');
-const bitrateEl = $('bitrate'), stereoEl = $('stereo');
+const bitrateEl = $('bitrate'), stereoEl = $('stereo'), autoTrimEl = $('autoTrim');
 const listEl = $('list'), emptyEl = $('empty'), liveCanvas = $('live'), countEl = $('count');
 const overlay = $('overlay'), overlayText = $('overlayText'), progressFill = $('progressFill');
 
@@ -24,13 +24,14 @@ function loadSettings() {
     if ('gain' in s) gainEl.value = s.gain;
     if ('bitrate' in s) bitrateEl.value = s.bitrate;
     if ('stereo' in s) stereoEl.checked = s.stereo;
+    if ('autoTrim' in s) autoTrimEl.checked = s.autoTrim;
   } catch {}
   updateSettingsUI();
 }
 function saveSettings() {
   localStorage.setItem(SETTINGS_KEY, JSON.stringify({
     normalize: normalizeEl.checked, gain: gainEl.value,
-    bitrate: bitrateEl.value, stereo: stereoEl.checked,
+    bitrate: bitrateEl.value, stereo: stereoEl.checked, autoTrim: autoTrimEl.checked,
   }));
 }
 function updateSettingsUI() {
@@ -38,7 +39,7 @@ function updateSettingsUI() {
   gainEl.closest('.row').style.display = normalizeEl.checked ? 'none' : '';
   $('stFmt').textContent = 'MP3/' + bitrateEl.value;
 }
-[normalizeEl, gainEl, bitrateEl, stereoEl].forEach((el) =>
+[normalizeEl, gainEl, bitrateEl, stereoEl, autoTrimEl].forEach((el) =>
   el.addEventListener('input', () => { updateSettingsUI(); saveSettings(); }));
 
 /* ---------- IndexedDB(録音をスマホ内に保持) ---------- */
@@ -541,7 +542,8 @@ function openEditor(audio, note) {
   return new Promise((resolve) => {
     const dur = audio.duration, { peak, power } = envelope(audio);
     const auto = detectSong(power, dur);
-    let { start, end } = auto || { start: 0, end: dur };
+    const FOUND = '音の大きさから曲の範囲を提案しています。聴いて確かめ、ずれていたら赤いつまみを動かしてください';
+    let { start, end } = (autoTrimEl.checked && auto) || { start: 0, end: dur };
     let pctx = null, node = null, playFrom = 0, playAt = 0, raf = 0, pos = -1, mode = '';
     const top = peak.reduce((a, b) => Math.max(a, b), 1e-4);
 
@@ -571,6 +573,7 @@ function openEditor(audio, note) {
       $('tEnd').textContent = fmtSec(end);
       $('tKeep').textContent = fmtSec(end - start);
       $('noCut').disabled = start === 0 && end === dur;
+      $('autoCut').disabled = !!auto && start === auto.start && end === auto.end;
       draw();
     };
     const setEdge = (which, v) => {
@@ -649,6 +652,11 @@ function openEditor(audio, note) {
     };
     $('playHead').onclick = () => (mode === 'head' ? stop() : headPlay());
     $('playTail').onclick = () => (mode === 'tail' ? stop() : tailPlay());
+    $('autoCut').onclick = () => {
+      stop();
+      if (auto) { ({ start, end } = auto); update(); }
+      $('edInfo').textContent = auto ? FOUND : 'カットする所が見つかりませんでした。必要なら赤いつまみを動かしてください';
+    };
     $('noCut').onclick = () => { stop(); start = 0; end = dur; update(); $('edInfo').textContent = '前後をカットせず、全部残します'; };
     $('edForm').onsubmit = (e) => { e.preventDefault(); finish({ start, end, title: cleanName(titleEl.value) }); };
     $('edLater').onclick = () => finish('later');
@@ -663,9 +671,8 @@ function openEditor(audio, note) {
     $('titleList').replaceChildren(...loadTitles().map((t) => Object.assign(document.createElement('option'), { value: t })));
     $('edNote').textContent = note || (top < 0.001 ? '⚠ ほぼ無音です。通話中ではなかったか、マイクの穴をふさいでいないか確認してください' : '');
     $('edNote').hidden = !$('edNote').textContent;
-    $('edInfo').textContent = auto
-      ? '曲の前後を自動で見つけました。聴いて確かめ、ずれていたら赤いつまみを動かしてください'
-      : 'カットしたいときは、両端の赤いつまみを動かしてください';
+    $('edInfo').textContent = autoTrimEl.checked && auto ? FOUND
+      : 'このままなら全部残ります。カットしたいときは、両端の赤いつまみを動かしてください';
     overlay.hidden = true;
     editor.showModal();
     editor.scrollTop = 0;

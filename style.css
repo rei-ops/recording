@@ -209,5 +209,6 @@ body:has(.editor[open]) { overflow: hidden; }
 .edges .actions { margin-top: 6px; }
 .listen { width: 100%; min-height: 46px; margin-top: 8px; border: 2px solid var(--ink); background: var(--paper);
   color: var(--ink); font: 700 13px var(--sans); cursor: pointer; }
+.edges > .listen { margin-top: 0; }
 .listen:disabled { opacity: .4; }
 .rec-btn.done { font: 700 17px var(--sans); }
