@@ -360,14 +360,13 @@ async function finishRecording(s) {
   clipLabel.classList.remove('on');
   const clippy = totalCols > 30 && clipCols / totalCols > 0.05;
 
+  const note = interrupted ? '⚠ 着信などでマイクが切れました。そこまでの録音です'
+    : clippy ? '音割れが多めです。次はスマホをスピーカーから離してみてください' : '';
+
   try {
     await Promise.all(s.writes);
-    const { silent, id } = await convertAndSave(s.chunks, s.type, s.stereo, new Date(s.id));
-    await clearParts(s.id);
-    if (silent) setStatus('⚠ 保存しましたが、ほぼ無音でした。通話中ではなかったか、マイクの穴をふさいでいないか確認してください', true);
-    else if (interrupted) setStatus('⚠ 着信などでマイクが切れたため、そこまでの録音を保存しました', true);
-    else if (clippy) setStatus('保存しました。音割れが多めなので、次はスマホをスピーカーから離してみてください', true);
-    else setStatus('録音できました。下の「保存」でスマホに書き出せます');
+    const id = await processSession(s, note);
+    if (!id) return;
     await renderList();
     listEl.querySelector(`[data-id="${id}"]`)?.scrollIntoView({ behavior: calmMotion.matches ? 'auto' : 'smooth', block: 'nearest' });
   } catch (err) {
@@ -399,8 +398,9 @@ function errorText(err) {
     ? 'スマホの空き容量が足りません。不要な録音を削除してください' : err.message;
 }
 
-// 録音データを読み直し、音量を整えて MP3 としてアプリ内に保存する
-async function convertAndSave(chunks, type, stereo, date) {
+// 録音データを読み直し、仕上げ画面をはさんで MP3 としてアプリ内に保存する。
+// 保存できたら id、「あとで」「破棄」なら null を返す
+async function processSession({ id, chunks, type, stereo }, note) {
   const tooShort = () => Object.assign(new Error('録音が短すぎました'), { tooShort: true });
   if (!chunks.length) throw tooShort();
   overlay.hidden = false;
@@ -411,20 +411,42 @@ async function convertAndSave(chunks, type, stereo, date) {
   const audio = await new Offline(1, 1, SAMPLE_RATE).decodeAudioData(await raw.arrayBuffer());
   if (audio.duration < 0.5) throw tooShort();
 
-  const L = audio.getChannelData(0).slice();
+  const edit = await openEditor(audio, note);
+  if (edit === 'later') { setStatus('録音はまだ残っています。「続きを開く」から仕上げてください'); return null; }
+  if (edit === 'discard') { await clearParts(id); setStatus('録音を破棄しました'); return null; }
+
+  overlay.hidden = false;
+  const from = Math.round(edit.start * SAMPLE_RATE), to = Math.min(audio.length, Math.round(edit.end * SAMPLE_RATE));
+  const L = audio.getChannelData(0).slice(from, to);
   const channels = [L];
   if (audio.numberOfChannels >= 2) {
-    const R = audio.getChannelData(1);
+    const R = audio.getChannelData(1).subarray(from, to);
     if (stereo) channels.push(R.slice());
     else for (let i = 0; i < L.length; i++) L[i] = (L[i] + R[i]) / 2; // 左右を混ぜてモノラルに
   }
+  // 切った端がブツッと鳴らないように、ごく短くなめらかにする
+  const fade = (ch, len, at) => { for (let i = 0; i < len; i++) ch[at(i)] *= i / len; };
+  for (const ch of channels) {
+    if (from > 0) fade(ch, Math.min(960, ch.length), (i) => i);
+    if (to < audio.length) fade(ch, Math.min(14400, ch.length), (i) => ch.length - 1 - i);
+  }
 
-  const bitrate = Number(bitrateEl.value);
-  const duration = audio.duration;
-  const { blob, peaks, silent } = await encode(channels, audio.sampleRate, bitrate);
-  const id = date.getTime();
-  await putRec({ id, name: defaultName(date), date: date.toISOString(), duration, size: blob.size, bitrate, peaks, blob, exported: false });
-  return { silent, id };
+  const date = new Date(id), bitrate = Number(bitrateEl.value), duration = L.length / SAMPLE_RATE;
+  const { blob, peaks } = await encode(channels, SAMPLE_RATE, bitrate);
+  const name = await uniqueName(edit.title ? edit.title + '_' + dayStamp(date) : defaultName(date));
+  await putRec({ id, name, date: date.toISOString(), duration, size: blob.size, bitrate, peaks, blob, exported: false });
+  if (edit.title) rememberTitle(edit.title);
+  await clearParts(id);
+  setStatus('録音できました。下の「保存」でスマホに書き出せます');
+  return id;
+}
+
+// 同じ日に同じ曲を録ったら _2、_3 を付ける
+async function uniqueName(base) {
+  const used = new Set((await allRecs()).map((r) => r.name));
+  let name = base;
+  for (let n = 2; used.has(name); n++) name = `${base}_${n}`;
+  return name;
 }
 
 function encode(channels, sampleRate, bitrate) {
@@ -444,9 +466,10 @@ function encode(channels, sampleRate, bitrate) {
   });
 }
 
+const dayStamp = (d) => `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
 function defaultName(d) {
   const p = (n) => String(n).padStart(2, '0');
-  return `karaoke_${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+  return `karaoke_${dayStamp(d)}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
 }
 
 recBtn.addEventListener('click', () => (recording ? stopRecording() : startRecording()));
@@ -459,6 +482,197 @@ document.addEventListener('visibilitychange', () => {
 });
 // 録音中・変換中にうっかり閉じるのを防ぐ
 window.addEventListener('beforeunload', (e) => { if (recording || !overlay.hidden) { e.preventDefault(); e.returnValue = ''; } });
+
+/* ---------- 仕上げ画面(曲名・前後のカット) ---------- */
+const ENV_STEP = 0.1; // 音量を調べる間隔(秒)
+const MIN_KEEP = 1;   // 残す長さの最短(秒)
+const editor = $('editor'), edWave = $('edWave'), titleEl = $('songTitle');
+const TITLES_KEY = 'karaoke-titles';
+
+// 0.1秒ごとの最大値と平均パワー
+function envelope(audio) {
+  const d = audio.getChannelData(0), per = Math.round(audio.sampleRate * ENV_STEP);
+  const n = Math.ceil(d.length / per), peak = new Float32Array(n), power = new Float32Array(n);
+  for (let k = 0; k < n; k++) {
+    const a = k * per, b = Math.min(d.length, a + per);
+    let m = 0, sum = 0;
+    for (let i = a; i < b; i++) { const v = Math.abs(d[i]); if (v > m) m = v; sum += v * v; }
+    peak[k] = m; power[k] = sum / (b - a);
+  }
+  return { peak, power };
+}
+
+// 曲らしい「大きな音が続く区間」を探す。自信がなければ null(カットしない)
+function detectSong(power, duration) {
+  if (duration < 15) return null;
+  const n = power.length, W = 5, db = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const a = Math.max(0, i - W), b = Math.min(n, i + W + 1);
+    let s = 0;
+    for (let j = a; j < b; j++) s += power[j];
+    db[i] = 10 * Math.log10(s / (b - a) + 1e-10);
+  }
+  const loud = Float32Array.from(db).sort()[Math.floor(n * 0.8)];
+  if (loud < -65) return null;
+  const GAP = 10 / ENV_STEP; // 10秒以内の静かな部分(間奏・ブレイク)は曲の途中とみなす
+  let best = null, cur = null;
+  for (let i = 0; i < n; i++) {
+    if (db[i] < loud - 18) continue;
+    if (cur && i - cur[1] <= GAP) cur[1] = i; else cur = [i, i];
+    if (!best || cur[1] - cur[0] >= best[1] - best[0]) best = cur;
+  }
+  if ((best[1] - best[0]) * ENV_STEP < duration * 0.4) return null;
+  // 歌い出しや余韻を切らないように余裕を残す
+  let start = Math.max(0, best[0] * ENV_STEP - 1), end = Math.min(duration, best[1] * ENV_STEP + 2);
+  if (start < 1.5) start = 0;
+  if (duration - end < 1.5) end = duration;
+  return start === 0 && end === duration ? null : { start, end };
+}
+
+const loadTitles = () => { try { return JSON.parse(localStorage.getItem(TITLES_KEY)) || []; } catch { return []; } };
+function rememberTitle(t) {
+  localStorage.setItem(TITLES_KEY, JSON.stringify([t, ...loadTitles().filter((x) => x !== t)].slice(0, 50)));
+}
+const cleanName = (s) => s.replace(/\.mp3\s*$/i, '').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').trim();
+const fmtSec = (s) => { const t = Math.round(s * 10); return fmtTime(Math.floor(t / 10)) + '.' + (t % 10); };
+
+// 結果: { start, end, title } / 'later'(あとで) / 'discard'(破棄)
+function openEditor(audio, note) {
+  return new Promise((resolve) => {
+    const dur = audio.duration, { peak, power } = envelope(audio);
+    const auto = detectSong(power, dur);
+    let { start, end } = auto || { start: 0, end: dur };
+    let pctx = null, node = null, playFrom = 0, playAt = 0, raf = 0, pos = -1, mode = '';
+    const top = peak.reduce((a, b) => Math.max(a, b), 1e-4);
+
+    const draw = () => {
+      const { g, w, h } = prep(edWave);
+      const cols = Math.floor(w / 3);
+      for (let c = 0; c < cols; c++) {
+        const a = Math.floor(c / cols * peak.length), b = Math.max(a + 1, Math.floor((c + 1) / cols * peak.length));
+        let m = 0;
+        for (let i = a; i < b; i++) m = Math.max(m, peak[i] || 0);
+        const t = (c + 0.5) / cols * dur, bh = Math.max(1, Math.sqrt(m / top) * (h - 8));
+        g.fillStyle = t >= start && t <= end ? LED_ON : '#4a4240';
+        g.fillRect(c * 3, (h - bh) / 2, 2, bh);
+      }
+      if (pos >= 0) { g.fillStyle = RED; g.fillRect(Math.min(w - 2, pos / dur * w), 0, 2, h); }
+    };
+    const update = () => {
+      for (const [id, v, lo, hi] of [['hStart', start, 0, end - MIN_KEEP], ['hEnd', end, start + MIN_KEEP, dur]]) {
+        const el = $(id);
+        el.style.left = v / dur * 100 + '%';
+        el.setAttribute('aria-valuemin', lo.toFixed(1));
+        el.setAttribute('aria-valuemax', hi.toFixed(1));
+        el.setAttribute('aria-valuenow', v.toFixed(1));
+        el.setAttribute('aria-valuetext', fmtSec(v));
+      }
+      $('tStart').textContent = fmtSec(start);
+      $('tEnd').textContent = fmtSec(end);
+      $('tKeep').textContent = fmtSec(end - start);
+      $('noCut').disabled = start === 0 && end === dur;
+      draw();
+    };
+    const setEdge = (which, v) => {
+      if (which === 'hStart') start = Math.max(0, Math.min(end - MIN_KEEP, v));
+      else end = Math.min(dur, Math.max(start + MIN_KEEP, v));
+      update();
+    };
+
+    const stop = () => {
+      cancelAnimationFrame(raf);
+      if (node) { node.onended = null; try { node.stop(); } catch {} node = null; }
+      pos = -1; mode = '';
+      $('playHead').textContent = '▶ 始まりを聴く';
+      $('playTail').textContent = '▶ 終わりを聴く';
+      draw();
+    };
+    const play = (from, m) => {
+      stop();
+      pctx ||= new (window.AudioContext || window.webkitAudioContext)();
+      pctx.resume().catch(() => {});
+      node = pctx.createBufferSource();
+      node.buffer = audio;
+      // 小さく録れた音でも確認しやすい大きさで鳴らす
+      const vol = pctx.createGain();
+      vol.gain.value = Math.min(30, 0.8 / top);
+      node.connect(vol).connect(pctx.destination);
+      node.onended = stop;
+      playFrom = from; playAt = pctx.currentTime; mode = m;
+      node.start(0, from, Math.max(0.05, end - from));
+      if (m === 'head') $('playHead').textContent = '■ 止める';
+      if (m === 'tail') $('playTail').textContent = '■ 止める';
+      const tick = () => { pos = playFrom + pctx.currentTime - playAt; draw(); raf = requestAnimationFrame(tick); };
+      tick();
+    };
+    const headPlay = () => play(start, 'head');
+    const tailPlay = () => play(Math.max(start, end - 4), 'tail');
+    // 動かした側をすぐ聴き直す
+    const nudge = (which, by) => {
+      setEdge(which, (which === 'hStart' ? start : end) + by);
+      if (mode) (which === 'hStart' ? headPlay : tailPlay)();
+    };
+
+    const finish = (result) => {
+      stop();
+      pctx?.close().catch(() => {});
+      window.removeEventListener('resize', draw);
+      editor.close();
+      resolve(result);
+    };
+
+    for (const id of ['hStart', 'hEnd']) {
+      const el = $(id);
+      let grab = null;
+      el.onpointerdown = (e) => {
+        stop();
+        el.setPointerCapture(e.pointerId);
+        grab = e.clientX - (edWave.getBoundingClientRect().left + (id === 'hStart' ? start : end) / dur * edWave.clientWidth);
+      };
+      el.onpointermove = (e) => {
+        if (grab === null) return;
+        const r = edWave.getBoundingClientRect();
+        setEdge(id, (e.clientX - grab - r.left) / r.width * dur);
+      };
+      el.onpointerup = el.onpointercancel = () => { grab = null; };
+      el.onkeydown = (e) => {
+        const by = { ArrowLeft: -0.5, ArrowDown: -0.5, ArrowRight: 0.5, ArrowUp: 0.5 }[e.key];
+        if (by) { e.preventDefault(); nudge(id, by); }
+      };
+    }
+    editor.querySelectorAll('[data-nudge]').forEach((b) => {
+      b.onclick = () => nudge(b.dataset.nudge, Number(b.dataset.by));
+    });
+    edWave.onclick = (e) => {
+      const r = edWave.getBoundingClientRect(), t = (e.clientX - r.left) / r.width * dur;
+      if (t >= start && t < end) play(t, 'wave');
+    };
+    $('playHead').onclick = () => (mode === 'head' ? stop() : headPlay());
+    $('playTail').onclick = () => (mode === 'tail' ? stop() : tailPlay());
+    $('noCut').onclick = () => { stop(); start = 0; end = dur; update(); $('edInfo').textContent = '前後をカットせず、全部残します'; };
+    $('edForm').onsubmit = (e) => { e.preventDefault(); finish({ start, end, title: cleanName(titleEl.value) }); };
+    $('edLater').onclick = () => finish('later');
+    $('edDiscard').onclick = () => { if (confirm('この録音を破棄しますか？元に戻せません。')) finish('discard'); };
+    editor.oncancel = (e) => { e.preventDefault(); finish('later'); }; // 戻るボタンでも録音は消さない
+    // 端末によっては cancel を経ずに閉じられるため、その場合も「あとで」扱いにする
+    editor.onclose = () => finish('later');
+
+    // キーボードの「完了」では入力を閉じるだけ(カット位置を確かめる前に変換しない)
+    titleEl.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); if (!e.isComposing) titleEl.blur(); } };
+    titleEl.value = '';
+    $('titleList').replaceChildren(...loadTitles().map((t) => Object.assign(document.createElement('option'), { value: t })));
+    $('edNote').textContent = note || (top < 0.001 ? '⚠ ほぼ無音です。通話中ではなかったか、マイクの穴をふさいでいないか確認してください' : '');
+    $('edNote').hidden = !$('edNote').textContent;
+    $('edInfo').textContent = auto
+      ? '曲の前後を自動で見つけました。聴いて確かめ、ずれていたら赤いつまみを動かしてください'
+      : 'カットしたいときは、両端の赤いつまみを動かしてください';
+    overlay.hidden = true;
+    editor.showModal();
+    editor.scrollTop = 0;
+    window.addEventListener('resize', draw);
+    update();
+  });
+}
 
 /* ---------- 途中で終わった録音の復元 ---------- */
 let recoverable = [];
@@ -475,14 +689,16 @@ $('recoverBtn').addEventListener('click', async () => {
   const first = recoverable[0];
   const chunks = recoverable.filter((p) => p.session === first.session).map((p) => p.blob);
   try {
-    await convertAndSave(chunks, first.type, first.stereo, new Date(first.session));
-    await clearParts(first.session);
-    setStatus('途中で終わった録音を復元しました');
+    holdLock();
+    await processSession({ id: first.session, chunks, type: first.type, stereo: first.stereo });
     await renderList();
   } catch (err) {
     console.error(err);
-    setStatus('復元できませんでした: ' + errorText(err), true);
+    setStatus('開けませんでした: ' + errorText(err), true);
   } finally {
+    releaseLock?.();
+    releaseLock = null;
+    await lockDone;
     overlay.hidden = true;
     busy = false;
     recBtn.disabled = false;
@@ -490,7 +706,7 @@ $('recoverBtn').addEventListener('click', async () => {
   }
 });
 $('discardBtn').addEventListener('click', async () => {
-  if (!recoverable.length || !confirm('途中で終わった録音を破棄しますか？元に戻せません。')) return;
+  if (!recoverable.length || !confirm('仕上げていない録音を破棄しますか？元に戻せません。')) return;
   await clearParts(recoverable[0].session);
   showRecovery();
 });
@@ -569,7 +785,7 @@ async function renderList() {
     const shareBtn = li.querySelector('[data-act=share]');
     if (shareBtn) shareBtn.onclick = () => shareFile(r, li);
     li.querySelector('[data-act=rename]').onclick = async () => {
-      const n = prompt('ファイル名（曲名など）', r.name)?.replace(/\.mp3\s*$/i, '').replace(/[\\/:*?"<>|]/g, '_').trim();
+      const n = cleanName(prompt('ファイル名（曲名など）', r.name) || '');
       if (n) {
         r.name = n;
         await putRec(r);

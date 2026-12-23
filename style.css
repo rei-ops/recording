@@ -175,3 +175,39 @@ summary.block-head { min-height: 48px; margin-bottom: 0; }
 button, summary, input, select { touch-action: manipulation; }
 :focus-visible { outline: 3px solid var(--red); outline-offset: 3px; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+/* ---------- 仕上げ画面 ---------- */
+.editor { width: 100%; max-width: 560px; height: 100%; max-height: none; margin: 0 auto; border: 0; color: var(--ink);
+  padding: calc(env(safe-area-inset-top) + 14px) 16px calc(env(safe-area-inset-bottom) + 24px);
+  background: url("icons/grain.png") 0 0 / 80px var(--paper); }
+.editor::backdrop { background: var(--paper); }
+body:has(.editor[open]) { overflow: hidden; }
+.editor h2 { margin: 0; font-size: 20px; }
+.editor .hint.warn { margin: 0 0 12px; }
+.link { background: none; border: 0; padding: 12px 4px; min-height: 44px; font: 700 14px var(--sans); color: var(--ink);
+  text-decoration: underline; text-underline-offset: 4px; cursor: pointer; }
+.link.danger { display: block; margin: 8px auto 0; color: var(--red); }
+.field { display: block; font-weight: 700; font-size: 14px; margin: 4px 0 8px; }
+.field small { display: block; font-weight: 400; font-size: 12px; line-height: 1.5; color: var(--mute); margin-top: 2px; }
+.title-input { width: 100%; padding: 13px 12px; margin-bottom: 18px; font: 700 18px var(--sans); color: var(--ink);
+  background: #f6f4ef; border: 2px solid var(--ink); border-radius: 0; }
+.title-input::placeholder { color: #77736c; font-weight: 400; }
+.trim { padding: 14px 24px 10px; box-shadow: none; }
+.trim-area { position: relative; height: 112px; }
+.trim-area canvas { display: block; width: 100%; height: 100%; cursor: pointer; }
+.handle { position: absolute; z-index: 1; top: -4px; bottom: -4px; width: 44px; cursor: ew-resize; touch-action: none; }
+/* つまみは残す範囲の外側に出して、短くしても重ならないようにする */
+.handle.start { transform: translateX(-100%); }
+.handle::before { content: ""; position: absolute; top: 0; bottom: 0; width: 3px; background: var(--red); }
+.handle::after { content: ""; position: absolute; top: 50%; width: 18px; height: 40px; margin-top: -20px; background: var(--red); }
+.handle.start::before, .handle.start::after { right: 0; }
+.handle.end::before, .handle.end::after { left: 0; }
+.keep { text-align: center; font-size: 14px; margin-top: 12px; }
+.edges { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 14px; }
+.edge-name { font-size: 13px; }
+.edge-name b { font-size: 18px; margin-left: 4px; }
+.edges .actions { margin-top: 6px; }
+.listen { width: 100%; min-height: 46px; margin-top: 8px; border: 2px solid var(--ink); background: var(--paper);
+  color: var(--ink); font: 700 13px var(--sans); cursor: pointer; }
+.listen:disabled { opacity: .4; }
+.rec-btn.done { font: 700 17px var(--sans); }

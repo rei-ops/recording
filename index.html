@@ -56,8 +56,8 @@
     <p class="hint" id="status" role="status">ボタンを押して録音開始</p>
 
     <div class="recover" id="recover" hidden>
-      <p><b>途中で終わった録音があります</b><br>前回、保存が終わる前に止まった録音です。</p>
-      <div class="actions"><button class="primary" id="recoverBtn">復元する</button><button class="danger" id="discardBtn">破棄</button></div>
+      <p><b>仕上げていない録音があります</b><br>まだMP3になっていません。</p>
+      <div class="actions"><button class="primary" id="recoverBtn">続きを開く</button><button class="danger" id="discardBtn">破棄</button></div>
     </div>
 
     <!-- データ欄 -->
@@ -110,6 +110,37 @@
     <span>録音がネットに送られることはありません</span>
   </footer>
 </main>
+
+<!-- 録音後の仕上げ -->
+<dialog class="editor" id="editor" aria-labelledby="edHeading">
+  <form id="edForm" autocomplete="off">
+    <div class="block-head"><h2 class="label" id="edHeading">仕上げ</h2><span class="rule"></span><button type="button" class="link" id="edLater">あとで</button></div>
+    <p class="hint warn" id="edNote" hidden></p>
+
+    <label class="field" for="songTitle">曲名<small>空欄なら日時がファイル名になります</small></label>
+    <input class="title-input" id="songTitle" list="titleList" maxlength="80" enterkeyhint="done" placeholder="例：曲名（キー+2）">
+    <datalist id="titleList"></datalist>
+
+    <div class="field">前後のカット<small id="edInfo"></small></div>
+    <div class="panel trim">
+      <div class="trim-area">
+        <canvas id="edWave" aria-label="波形（タップした所から再生）"></canvas>
+        <div class="handle start" id="hStart" role="slider" tabindex="0" aria-label="始まりの位置"></div>
+        <div class="handle end" id="hEnd" role="slider" tabindex="0" aria-label="終わりの位置"></div>
+      </div>
+      <div class="keep dot">残す長さ <span id="tKeep"></span></div>
+    </div>
+    <div class="edges">
+      <div><span class="edge-name">始まり <b class="dot" id="tStart"></b></span><div class="actions"><button type="button" data-nudge="hStart" data-by="-0.5" aria-label="0.5秒前へ">−0.5</button><button type="button" data-nudge="hStart" data-by="0.5" aria-label="0.5秒後ろへ">+0.5</button></div><button type="button" class="listen" id="playHead">▶ 始まりを聴く</button></div>
+      <div><span class="edge-name">終わり <b class="dot" id="tEnd"></b></span><div class="actions"><button type="button" data-nudge="hEnd" data-by="-0.5" aria-label="0.5秒前へ">−0.5</button><button type="button" data-nudge="hEnd" data-by="0.5" aria-label="0.5秒後ろへ">+0.5</button></div><button type="button" class="listen" id="playTail">▶ 終わりを聴く</button></div>
+    </div>
+    <button type="button" class="listen" id="noCut">カットしない</button>
+
+    <button class="rec-btn done">この内容でMP3にする</button>
+    <p class="note">カットした部分は、MP3にすると元に戻せません</p>
+    <button type="button" class="link danger" id="edDiscard">この録音を破棄</button>
+  </form>
+</dialog>
 
 <div class="overlay" id="overlay" role="alert" hidden>
   <div class="overlay-box">
