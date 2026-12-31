@@ -176,6 +176,8 @@ button, summary, input, select { touch-action: manipulation; }
 :focus-visible { outline: 3px solid var(--red); outline-offset: 3px; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 
+.saved { color: var(--mute); margin-left: 4px; white-space: nowrap; }
+.listen.bulk-del { color: var(--red); }
 .bulk { margin-bottom: 14px; }
 .bulk .actions { margin-top: 0; }
 .bulk .recover .actions { margin-top: 12px; }

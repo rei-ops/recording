@@ -764,7 +764,7 @@ async function renderList() {
         <span class="item-idx dot">${String(recs.length - idx).padStart(2, '0')}</span>
         <span class="item-name"></span>
         <span class="item-meta">${d.getFullYear()}.${String(d.getMonth() + 1).padStart(2, '0')}.${String(d.getDate()).padStart(2, '0')}
-          ／ ${fmtTime(r.duration)} ／ ${(r.size / 1048576).toFixed(1)}MB${r.bitrate ? ' ／ ' + r.bitrate + 'kbps' : ''}${r.exported === false ? ' <b class="unsaved">未保存</b>' : ''}</span>
+          ／ ${fmtTime(r.duration)} ／ ${(r.size / 1048576).toFixed(1)}MB${r.bitrate ? ' ／ ' + r.bitrate + 'kbps' : ''}${r.exported === false ? ' <b class="unsaved">未保存</b>' : r.exported ? ' <b class="saved">保存済み</b>' : ''}</span>
       </div>
       <div class="player">
         <button class="play" aria-label="再生"></button>
@@ -834,8 +834,12 @@ const canShare = (() => {
 })();
 
 async function markExported(r, li) {
-  li.querySelector('.unsaved')?.remove();
-  if (r.exported === false) { r.exported = true; await putRec(r).catch(console.error); }
+  if (!r.exported) {
+    r.exported = true;
+    await putRec(r).catch(console.error);
+    li.querySelector('.unsaved')?.remove();
+    li.querySelector('.item-meta').insertAdjacentHTML('beforeend', ' <b class="saved">保存済み</b>');
+  }
   updateBulk(await allRecs());
 }
 
@@ -873,10 +877,13 @@ async function saveFile(r, li) {
 }
 
 /* ---------- まとめて保存 ---------- */
-let bulkAll = [], bulkUnsaved = [], bulkSent = [];
+let bulkAll = [], bulkUnsaved = [], bulkSent = [], bulkSaved = [];
 function updateBulk(recs) {
   bulkAll = [...recs].sort((a, b) => a.id - b.id);
   bulkUnsaved = bulkAll.filter((r) => r.exported === false);
+  bulkSaved = bulkAll.filter((r) => r.exported);
+  $('bulkDel').hidden = !bulkSaved.length;
+  $('bulkDel').textContent = `保存済みの${bulkSaved.length}曲を削除`;
   const ids = new Set(bulkAll.map((r) => r.id));
   bulkSent = bulkSent.filter((r) => ids.has(r.id));
   const partial = bulkUnsaved.length > 0 && bulkUnsaved.length < bulkAll.length;
@@ -890,7 +897,7 @@ function updateBulk(recs) {
 }
 
 async function markAllExported(recs) {
-  for (const r of recs) if (r.exported === false) { r.exported = true; await putRec(r); }
+  for (const r of recs) if (!r.exported) { r.exported = true; await putRec(r); }
 }
 
 async function bulkSave(recs) {
@@ -928,6 +935,20 @@ async function bulkSave(recs) {
 }
 $('bulkUnsaved').onclick = () => bulkSave(bulkUnsaved);
 $('bulkAll').onclick = () => bulkSave(bulkAll);
+$('bulkDel').onclick = async () => {
+  if (busy || recording || !bulkSaved.length) return;
+  const targets = bulkSaved;
+  const names = targets.slice(0, 8).map((r) => '・' + r.name).join('\n') + (targets.length > 8 ? `\n…ほか${targets.length - 8}曲` : '');
+  if (!confirm(`保存済みの${targets.length}曲を、アプリから削除しますか？\n\n${names}\n\nスマホの「ダウンロード」などにあるか、先に確認してください。アプリからは元に戻せません。`)) return;
+  try {
+    await tx('readwrite', (st) => { targets.forEach((r) => st.delete(r.id)); });
+    setStatus(`保存済みの${targets.length}曲をアプリから削除しました。スマホに保存したファイルはそのままです`);
+  } catch (e) {
+    console.error(e);
+    setStatus('削除できませんでした: ' + errorText(e), true);
+  }
+  await renderList();
+};
 $('bulkYes').onclick = async () => {
   const n = bulkSent.length;
   await markAllExported(bulkSent);

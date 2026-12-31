@@ -1,5 +1,5 @@
 // オフラインでも開けるようにアプリ本体をキャッシュする
-const CACHE = 'karaoke-rec-v7';
+const CACHE = 'karaoke-rec-v8';
 const FILES = ['./', 'index.html', 'style.css', 'app.js',
   'encoder-worker.js', 'vendor/WasmMediaEncoder.min.js', 'vendor/mp3.wasm', 'manifest.webmanifest',
   'icons/icon.svg', 'icons/grain.png', 'fonts/doto.woff2', 'fonts/dotgothic16-subset.woff2', 'icons/icon-192.png', 'icons/icon-512.png'];
