@@ -164,7 +164,8 @@ canvas.wave { display: block; width: 100%; height: 44px; cursor: pointer; }
 /* ---------- 状態表示・操作性 ---------- */
 [hidden] { display: none !important; }
 .hint.warn { border-left: 4px solid var(--red); padding-left: 10px; font-weight: 700; }
-.unsaved { color: var(--red); margin-left: 4px; white-space: nowrap; }
+.unsaved { color: var(--red); margin: -8px 0 -8px 2px; padding: 8px 4px; white-space: nowrap; background: none; border: 0;
+  font: 700 12px var(--sans); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 .recover { border: 2px solid var(--red); padding: 12px; margin-top: 14px; font-size: 13px; line-height: 1.6; }
 .recover p { margin: 0; }
 .actions button { min-height: 46px; padding-left: 4px; padding-right: 4px; }
@@ -219,3 +220,4 @@ body:has(.editor[open]) { overflow: hidden; }
 .edges > .listen { margin-top: 0; }
 .listen:disabled { opacity: .4; }
 .rec-btn.done { font: 700 17px var(--sans); }
+.actions [hidden] + button { margin-left: 0; }

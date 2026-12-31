@@ -76,6 +76,21 @@ const putRec = (r) => tx('readwrite', (s) => s.put(r));
 const delRec = (id) => tx('readwrite', (s) => s.delete(id));
 const allRecs = () => tx('readonly', (s) => s.getAll());
 
+// 「保存済み」の印。曲のデータを書き直さずに済むよう、番号だけを別に覚える
+const SAVED_KEY = 'karaoke-saved';
+const savedIds = () => { try { return new Set(JSON.parse(localStorage.getItem(SAVED_KEY))); } catch { return new Set(); } };
+const isSaved = (r, ids = savedIds()) => r.exported === true || ids.has(r.id);
+function setSaved(recs, on) {
+  const ids = savedIds();
+  for (const r of recs) if (on) ids.add(r.id); else ids.delete(r.id);
+  try {
+    localStorage.setItem(SAVED_KEY, JSON.stringify([...ids]));
+  } catch (e) {
+    console.error(e);
+    setStatus('「保存済み」の印を記録できませんでした。スマホの空き容量を確認してください', true);
+  }
+}
+
 /* ---------- キャンバス共通 ---------- */
 function prep(canvas) {
   const dpr = window.devicePixelRatio || 1;
@@ -764,7 +779,7 @@ async function renderList() {
         <span class="item-idx dot">${String(recs.length - idx).padStart(2, '0')}</span>
         <span class="item-name"></span>
         <span class="item-meta">${d.getFullYear()}.${String(d.getMonth() + 1).padStart(2, '0')}.${String(d.getDate()).padStart(2, '0')}
-          ／ ${fmtTime(r.duration)} ／ ${(r.size / 1048576).toFixed(1)}MB${r.bitrate ? ' ／ ' + r.bitrate + 'kbps' : ''}${r.exported === false ? ' <b class="unsaved">未保存</b>' : r.exported ? ' <b class="saved">保存済み</b>' : ''}</span>
+          ／ ${fmtTime(r.duration)} ／ ${(r.size / 1048576).toFixed(1)}MB${r.bitrate ? ' ／ ' + r.bitrate + 'kbps' : ''}<span class="flag"></span></span>
       </div>
       <div class="player">
         <button class="play" aria-label="再生"></button>
@@ -822,9 +837,10 @@ async function renderList() {
       }
     };
     li.querySelector('[data-act=del]').onclick = async () => {
-      if (confirm(`「${r.name}」を削除しますか？元に戻せません。`)) { await delRec(r.id); renderList(); }
+      if (confirm(`「${r.name}」を削除しますか？元に戻せません。`)) { await delRec(r.id); setSaved([r], false); renderList(); }
     };
     listEl.appendChild(li);
+    showFlag(r);
   });
   requestAnimationFrame(() => redraws.forEach((f) => f()));
 }
@@ -833,13 +849,20 @@ const canShare = (() => {
   try { return !!navigator.canShare?.({ files: [new File(['x'], 'x.mp3', { type: 'audio/mpeg' })] }); } catch { return false; }
 })();
 
-async function markExported(r, li) {
-  if (!r.exported) {
-    r.exported = true;
-    await putRec(r).catch(console.error);
-    li.querySelector('.unsaved')?.remove();
-    li.querySelector('.item-meta').insertAdjacentHTML('beforeend', ' <b class="saved">保存済み</b>');
-  }
+function showFlag(r) {
+  const el = listEl.querySelector(`[data-id="${r.id}"] .flag`);
+  if (!el) return;
+  if (isSaved(r)) { el.innerHTML = '<b class="saved">保存済み</b>'; return; }
+  if (r.exported !== false) return; // 印がなかった頃の録音
+  el.innerHTML = '<button class="unsaved" aria-label="未保存。タップで保存済みにする">未保存</button>';
+  el.firstChild.onclick = () => {
+    if (confirm(`「${r.name}」を「保存済み」にしますか？\n\nスマホに保存できているのを確認した曲だけにしてください。`)) markExported(r);
+  };
+}
+
+async function markExported(r) {
+  setSaved([r], true);
+  showFlag(r);
   updateBulk(await allRecs());
 }
 
@@ -848,7 +871,7 @@ async function shareFile(r, li) {
   const file = new File([r.blob], r.name + '.mp3', { type: 'audio/mpeg' });
   try {
     await navigator.share({ files: [file] });
-    await markExported(r, li);
+    await markExported(r);
     return true;
   } catch (e) {
     if (e.name === 'AbortError') return true;
@@ -873,15 +896,16 @@ async function saveFile(r, li) {
   if (isIOS && canShare && await shareFile(r, li)) return;
   download(r);
   setStatus(`「${r.name}.mp3」を書き出しました。スマホの「ダウンロード」を確認してください`);
-  await markExported(r, li);
+  await markExported(r);
 }
 
 /* ---------- まとめて保存 ---------- */
 let bulkAll = [], bulkUnsaved = [], bulkSent = [], bulkSaved = [];
 function updateBulk(recs) {
   bulkAll = [...recs].sort((a, b) => a.id - b.id);
-  bulkUnsaved = bulkAll.filter((r) => r.exported === false);
-  bulkSaved = bulkAll.filter((r) => r.exported);
+  const saved = savedIds();
+  bulkSaved = bulkAll.filter((r) => isSaved(r, saved));
+  bulkUnsaved = bulkAll.filter((r) => r.exported === false && !isSaved(r, saved));
   $('bulkDel').hidden = !bulkSaved.length;
   $('bulkDel').textContent = `保存済みの${bulkSaved.length}曲を削除`;
   const ids = new Set(bulkAll.map((r) => r.id));
@@ -893,11 +917,7 @@ function updateBulk(recs) {
   $('bulkAll').textContent = `全${bulkAll.length}曲を保存`;
   $('bulkAll').classList.toggle('primary', !partial);
   $('bulkCheck').hidden = !bulkSent.length;
-  $('bulkMsg').textContent = `${bulkSent.length}曲の書き出しを始めました。スマホの「ダウンロード」に${bulkSent.length}曲そろっていますか？`;
-}
-
-async function markAllExported(recs) {
-  for (const r of recs) if (!r.exported) { r.exported = true; await putRec(r); }
+  $('bulkMsg').textContent = `${bulkSent.length}曲を書き出しました。スマホの「ダウンロード」に足りない曲があれば「足りない」を押してください`;
 }
 
 async function bulkSave(recs) {
@@ -910,7 +930,7 @@ async function bulkSave(recs) {
       // iPhoneは共有シートの「"ファイル"に保存」で一度に保存できる
       try {
         await navigator.share({ files });
-        await markAllExported(recs);
+        setSaved(recs, true);
         setStatus(`${recs.length}曲を書き出しました`);
       } catch (e) {
         if (e.name !== 'AbortError') throw e;
@@ -921,8 +941,10 @@ async function bulkSave(recs) {
         download(recs[i]);
         await new Promise((r) => setTimeout(r, 700)); // 続けて出すと取りこぼすブラウザがある
       }
-      // 本当に届いたかはアプリから分からないので、確認してもらうまで「未保存」を外さない
-      bulkSent = recs;
+      // 本当に届いたかはアプリから分からないので、足りなければ今回の分を「未保存」に戻せるようにする
+      bulkSent = recs.filter((r) => !isSaved(r));
+      setSaved(recs, true);
+      setStatus(`${recs.length}曲を書き出しました。スマホの「ダウンロード」を確認してください`);
     }
   } catch (e) {
     console.error(e);
@@ -942,6 +964,7 @@ $('bulkDel').onclick = async () => {
   if (!confirm(`保存済みの${targets.length}曲を、アプリから削除しますか？\n\n${names}\n\nスマホの「ダウンロード」などにあるか、先に確認してください。アプリからは元に戻せません。`)) return;
   try {
     await tx('readwrite', (st) => { targets.forEach((r) => st.delete(r.id)); });
+    setSaved(targets, false);
     setStatus(`保存済みの${targets.length}曲をアプリから削除しました。スマホに保存したファイルはそのままです`);
   } catch (e) {
     console.error(e);
@@ -949,17 +972,12 @@ $('bulkDel').onclick = async () => {
   }
   await renderList();
 };
-$('bulkYes').onclick = async () => {
-  const n = bulkSent.length;
-  await markAllExported(bulkSent);
+$('bulkYes').onclick = () => { bulkSent = []; updateBulk(bulkAll); };
+$('bulkNo').onclick = async () => {
+  setSaved(bulkSent, false);
   bulkSent = [];
-  setStatus(`${n}曲を保存済みにしました`);
+  setStatus('まとめて保存した曲を「未保存」に戻しました。「複数のファイルのダウンロード」の許可を求められたら「許可」を押してください。それでもそろわないときは、1曲ずつ「保存」をお試しください', true);
   await renderList();
-};
-$('bulkNo').onclick = () => {
-  bulkSent = [];
-  updateBulk(bulkAll);
-  setStatus('「複数のファイルのダウンロード」の許可を求められたら「許可」を押してください。それでもそろわないときは、1曲ずつ「保存」をお試しください', true);
 };
 
 /* ---------- 起動 ---------- */
