@@ -104,6 +104,13 @@
   <!-- 03 一覧 -->
   <section class="block archive">
     <div class="block-head"><span class="num dot">03</span><span class="label">アーカイブ</span><span class="rule"></span><span class="dot count" id="count">00</span></div>
+    <div class="bulk" id="bulk" hidden>
+      <div class="actions"><button class="primary" id="bulkUnsaved"></button><button id="bulkAll"></button></div>
+      <div class="recover" id="bulkCheck" hidden>
+        <p id="bulkMsg" role="status"></p>
+        <div class="actions"><button class="primary" id="bulkYes">そろっている</button><button id="bulkNo">足りない</button></div>
+      </div>
+    </div>
     <ol id="list"></ol>
     <p class="empty" id="empty" hidden>まだ録音はありません。録音するとここに並びます</p>
     <p class="note">「未保存」の録音はアプリの中だけにあります。ブラウザのデータを消すと一緒に消えるので、残したい歌は「保存」してください</p>

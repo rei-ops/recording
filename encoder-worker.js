@@ -1,5 +1,5 @@
 /* 録音データ(Float32)を音量調整してMP3にするワーカー */
-importScripts('vendor/lame.min.js');
+importScripts('vendor/WasmMediaEncoder.min.js');
 
 const TARGET = 0.89; // 約 -1dBFS
 const MAX_AUTO_GAIN = 30;
@@ -36,7 +36,10 @@ function softLimit(x) {
 }
 
 self.onmessage = (e) => {
-  const { channels, sampleRate, bitrate, normalize, manualGain } = e.data;
+  convert(e.data).catch((err) => self.postMessage({ error: err.message || String(err) }));
+};
+
+async function convert({ channels, sampleRate, bitrate, normalize, manualGain }) {
   let gain = manualGain;
   if (normalize) {
     const ref = referencePeak(channels);
@@ -45,28 +48,28 @@ self.onmessage = (e) => {
 
   const numCh = channels.length;
   const len = channels[0].length;
-  const enc = new lamejs.Mp3Encoder(numCh, sampleRate, bitrate);
-  const BLOCK = 1152 * 20;
+  // LAME を WebAssembly で動かす(JavaScript 版より約4倍速い)
+  const res = await fetch('vendor/mp3.wasm');
+  if (!res.ok) throw new Error('変換用の部品を読み込めませんでした');
+  const enc = await WasmMediaEncoder.createEncoder('audio/mpeg', await res.arrayBuffer());
+  enc.configure({ sampleRate, channels: numCh, bitrate });
+  const BLOCK = 1152 * 40;
   const parts = [];
-  const l16 = new Int16Array(BLOCK);
-  const r16 = numCh > 1 ? new Int16Array(BLOCK) : null;
   let lastReport = 0;
 
   for (let i = 0; i < len; i += BLOCK) {
-    const n = Math.min(BLOCK, len - i);
-    for (let j = 0; j < n; j++) {
-      l16[j] = softLimit(channels[0][i + j] * gain) * 32767;
-      if (r16) r16[j] = softLimit(channels[1][i + j] * gain) * 32767;
-    }
-    const out = r16
-      ? enc.encodeBuffer(l16.subarray(0, n), r16.subarray(0, n))
-      : enc.encodeBuffer(l16.subarray(0, n));
-    if (out.length) parts.push(new Uint8Array(out));
+    const block = channels.map((ch) => {
+      const b = ch.slice(i, i + BLOCK);
+      for (let j = 0; j < b.length; j++) b[j] = softLimit(b[j] * gain);
+      return b;
+    });
+    const out = enc.encode(block);
+    if (out.length) parts.push(out.slice()); // 部品側のメモリは使い回されるのでコピーする
     const p = i / len;
     if (p - lastReport > 0.02) { lastReport = p; self.postMessage({ progress: p }); }
   }
-  const end = enc.flush();
-  if (end.length) parts.push(new Uint8Array(end));
+  const end = enc.finalize();
+  if (end.length) parts.push(end.slice());
 
   // 一覧に表示する波形(調整後の音量で300本)
   const N = 300, per = Math.max(1, Math.floor(len / N));
@@ -82,4 +85,4 @@ self.onmessage = (e) => {
 
   const blob = new Blob(parts, { type: 'audio/mpeg' });
   self.postMessage({ done: true, blob, gain, peaks, silent: rawMax < 0.001 });
-};
+}

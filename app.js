@@ -412,12 +412,34 @@ async function processSession({ id, chunks, type, stereo }, note) {
   const audio = await new Offline(1, 1, SAMPLE_RATE).decodeAudioData(await raw.arrayBuffer());
   if (audio.duration < 0.5) throw tooShort();
 
-  const edit = await openEditor(audio, note);
+  // 曲名を入れたり聴いたりしている間に、裏で変換を進めておく。範囲が変わったらやり直す
+  let early = null;
+  const edit = await openEditor(audio, note, (start, end) => {
+    if (audio.duration < LONG_REC_SEC) early = { start, end, job: startEncode(cutChannels(audio, stereo, start, end)) };
+  });
+  const reuse = early && edit.start === early.start && edit.end === early.end;
+  if (early && !reuse) early.job.cancel();
   if (edit === 'later') { setStatus('録音はまだ残っています。「続きを開く」から仕上げてください'); return null; }
   if (edit === 'discard') { await clearParts(id); setStatus('録音を破棄しました'); return null; }
 
+  overlayText.textContent = 'MP3に変換中…';
   overlay.hidden = false;
-  const from = Math.round(edit.start * SAMPLE_RATE), to = Math.min(audio.length, Math.round(edit.end * SAMPLE_RATE));
+  const job = reuse ? early.job : startEncode(cutChannels(audio, stereo, edit.start, edit.end));
+  job.onProgress((p) => { progressFill.style.width = p * 100 + '%'; });
+  const { blob, peaks, duration } = await job.result;
+
+  const date = new Date(id), bitrate = Number(bitrateEl.value);
+  const name = await uniqueName(edit.title ? edit.title + '_' + dayStamp(date) : defaultName(date));
+  await putRec({ id, name, date: date.toISOString(), duration, size: blob.size, bitrate, peaks, blob, exported: false });
+  if (edit.title) rememberTitle(edit.title);
+  await clearParts(id);
+  setStatus('録音できました。下の「保存」でスマホに書き出せます');
+  return id;
+}
+
+// 残す範囲だけを取り出す
+function cutChannels(audio, stereo, start, end) {
+  const from = Math.round(start * SAMPLE_RATE), to = Math.min(audio.length, Math.round(end * SAMPLE_RATE));
   const L = audio.getChannelData(0).slice(from, to);
   const channels = [L];
   if (audio.numberOfChannels >= 2) {
@@ -431,15 +453,7 @@ async function processSession({ id, chunks, type, stereo }, note) {
     if (from > 0) fade(ch, Math.min(960, ch.length), (i) => i);
     if (to < audio.length) fade(ch, Math.min(14400, ch.length), (i) => ch.length - 1 - i);
   }
-
-  const date = new Date(id), bitrate = Number(bitrateEl.value), duration = L.length / SAMPLE_RATE;
-  const { blob, peaks } = await encode(channels, SAMPLE_RATE, bitrate);
-  const name = await uniqueName(edit.title ? edit.title + '_' + dayStamp(date) : defaultName(date));
-  await putRec({ id, name, date: date.toISOString(), duration, size: blob.size, bitrate, peaks, blob, exported: false });
-  if (edit.title) rememberTitle(edit.title);
-  await clearParts(id);
-  setStatus('録音できました。下の「保存」でスマホに書き出せます');
-  return id;
+  return channels;
 }
 
 // 同じ日に同じ曲を録ったら _2、_3 を付ける
@@ -450,21 +464,27 @@ async function uniqueName(base) {
   return name;
 }
 
-function encode(channels, sampleRate, bitrate) {
-  return new Promise((resolve, reject) => {
-    overlayText.textContent = 'MP3に変換中…';
-    const w = new Worker('encoder-worker.js');
-    w.onmessage = (e) => {
-      if (e.data.progress != null) progressFill.style.width = (e.data.progress * 100) + '%';
-      if (e.data.done) { w.terminate(); resolve(e.data); }
+// 別スレッドで MP3 に変換する
+function startEncode(channels) {
+  const w = new Worker('encoder-worker.js');
+  const duration = channels[0].length / SAMPLE_RATE;
+  let progress = 0, listener = null;
+  const result = new Promise((resolve, reject) => {
+    w.onmessage = ({ data }) => {
+      if (data.progress != null) { progress = data.progress; listener?.(progress); return; }
+      w.terminate();
+      if (data.error) reject(new Error(data.error)); else resolve({ ...data, duration });
     };
     w.onerror = (e) => { w.terminate(); reject(new Error(e.message || '変換処理を開始できませんでした')); };
-    w.postMessage({
-      channels, sampleRate, bitrate,
-      normalize: normalizeEl.checked,
-      manualGain: Number(gainEl.value) / 100,
-    }, channels.map((c) => c.buffer));
   });
+  result.catch(() => {}); // 仕上げ画面を開いている間の失敗は、結果を使うときに知らせる
+  w.postMessage({
+    channels, sampleRate: SAMPLE_RATE,
+    bitrate: Number(bitrateEl.value),
+    normalize: normalizeEl.checked,
+    manualGain: Number(gainEl.value) / 100,
+  }, channels.map((c) => c.buffer));
+  return { result, cancel: () => w.terminate(), onProgress: (f) => { listener = f; f(progress); } };
 }
 
 const dayStamp = (d) => `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
@@ -538,7 +558,7 @@ const cleanName = (s) => s.replace(/\.mp3\s*$/i, '').replace(/[\\/:*?"<>|\u0000-
 const fmtSec = (s) => { const t = Math.round(s * 10); return fmtTime(Math.floor(t / 10)) + '.' + (t % 10); };
 
 // 結果: { start, end, title } / 'later'(あとで) / 'discard'(破棄)
-function openEditor(audio, note) {
+function openEditor(audio, note, onOpen) {
   return new Promise((resolve) => {
     const dur = audio.duration, { peak, power } = envelope(audio);
     const auto = detectSong(power, dur);
@@ -678,6 +698,7 @@ function openEditor(audio, note) {
     editor.scrollTop = 0;
     window.addEventListener('resize', draw);
     update();
+    onOpen(start, end);
   });
 }
 
@@ -730,6 +751,7 @@ async function renderList() {
   const recs = (await allRecs()).sort((a, b) => b.id - a.id);
   listEl.innerHTML = '';
   emptyEl.hidden = recs.length > 0;
+  updateBulk(recs);
   countEl.textContent = String(recs.length).padStart(2, '0');
   recs.forEach((r, idx) => {
     const url = URL.createObjectURL(r.blob);
@@ -814,6 +836,7 @@ const canShare = (() => {
 async function markExported(r, li) {
   li.querySelector('.unsaved')?.remove();
   if (r.exported === false) { r.exported = true; await putRec(r).catch(console.error); }
+  updateBulk(await allRecs());
 }
 
 // 共有シートを開く。開けなかったときだけ false
@@ -831,19 +854,92 @@ async function shareFile(r, li) {
   }
 }
 
-async function saveFile(r, li) {
-  // iPhoneは共有シートの「"ファイル"に保存」が確実
-  if (isIOS && canShare && await shareFile(r, li)) return;
+function download(r) {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(r.blob);
   a.download = r.name + '.mp3';
   document.body.appendChild(a);
   a.click();
   a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  setTimeout(() => URL.revokeObjectURL(a.href), 120000);
+}
+
+async function saveFile(r, li) {
+  // iPhoneは共有シートの「"ファイル"に保存」が確実
+  if (isIOS && canShare && await shareFile(r, li)) return;
+  download(r);
   setStatus(`「${r.name}.mp3」を書き出しました。スマホの「ダウンロード」を確認してください`);
   await markExported(r, li);
 }
+
+/* ---------- まとめて保存 ---------- */
+let bulkAll = [], bulkUnsaved = [], bulkSent = [];
+function updateBulk(recs) {
+  bulkAll = [...recs].sort((a, b) => a.id - b.id);
+  bulkUnsaved = bulkAll.filter((r) => r.exported === false);
+  const ids = new Set(bulkAll.map((r) => r.id));
+  bulkSent = bulkSent.filter((r) => ids.has(r.id));
+  const partial = bulkUnsaved.length > 0 && bulkUnsaved.length < bulkAll.length;
+  $('bulk').hidden = bulkAll.length < 2;
+  $('bulkUnsaved').hidden = !partial;
+  $('bulkUnsaved').textContent = `未保存の${bulkUnsaved.length}曲を保存`;
+  $('bulkAll').textContent = `全${bulkAll.length}曲を保存`;
+  $('bulkAll').classList.toggle('primary', !partial);
+  $('bulkCheck').hidden = !bulkSent.length;
+  $('bulkMsg').textContent = `${bulkSent.length}曲の書き出しを始めました。スマホの「ダウンロード」に${bulkSent.length}曲そろっていますか？`;
+}
+
+async function markAllExported(recs) {
+  for (const r of recs) if (r.exported === false) { r.exported = true; await putRec(r); }
+}
+
+async function bulkSave(recs) {
+  if (busy || recording || !recs.length) return;
+  busy = true;
+  $('bulkUnsaved').disabled = $('bulkAll').disabled = recBtn.disabled = true;
+  try {
+    const files = isIOS && canShare ? recs.map((r) => new File([r.blob], r.name + '.mp3', { type: 'audio/mpeg' })) : null;
+    if (files && navigator.canShare({ files })) {
+      // iPhoneは共有シートの「"ファイル"に保存」で一度に保存できる
+      try {
+        await navigator.share({ files });
+        await markAllExported(recs);
+        setStatus(`${recs.length}曲を書き出しました`);
+      } catch (e) {
+        if (e.name !== 'AbortError') throw e;
+      }
+    } else {
+      for (let i = 0; i < recs.length; i++) {
+        $('bulkAll').textContent = `書き出し中… ${i + 1}/${recs.length}`;
+        download(recs[i]);
+        await new Promise((r) => setTimeout(r, 700)); // 続けて出すと取りこぼすブラウザがある
+      }
+      // 本当に届いたかはアプリから分からないので、確認してもらうまで「未保存」を外さない
+      bulkSent = recs;
+    }
+  } catch (e) {
+    console.error(e);
+    setStatus('まとめて保存できませんでした。1曲ずつ「保存」をお試しください', true);
+  } finally {
+    busy = false;
+    $('bulkUnsaved').disabled = $('bulkAll').disabled = recBtn.disabled = false;
+    await renderList();
+  }
+}
+$('bulkUnsaved').onclick = () => bulkSave(bulkUnsaved);
+$('bulkAll').onclick = () => bulkSave(bulkAll);
+$('bulkYes').onclick = async () => {
+  const n = bulkSent.length;
+  await markAllExported(bulkSent);
+  bulkSent = [];
+  setStatus(`${n}曲を保存済みにしました`);
+  await renderList();
+};
+$('bulkNo').onclick = () => {
+  bulkSent = [];
+  updateBulk(bulkAll);
+  setStatus('「複数のファイルのダウンロード」の許可を求められたら「許可」を押してください。それでもそろわないときは、1曲ずつ「保存」をお試しください', true);
+};
 
 /* ---------- 起動 ---------- */
 {

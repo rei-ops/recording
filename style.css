@@ -176,6 +176,11 @@ button, summary, input, select { touch-action: manipulation; }
 :focus-visible { outline: 3px solid var(--red); outline-offset: 3px; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 
+.bulk { margin-bottom: 14px; }
+.bulk .actions { margin-top: 0; }
+.bulk .recover .actions { margin-top: 12px; }
+.actions button:disabled { opacity: .5; }
+
 /* ---------- 仕上げ画面 ---------- */
 .editor { width: 100%; max-width: 560px; height: 100%; max-height: none; margin: 0 auto; border: 0; color: var(--ink);
   padding: calc(env(safe-area-inset-top) + 14px) 16px calc(env(safe-area-inset-bottom) + 24px);
