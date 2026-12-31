@@ -1,5 +1,7 @@
 'use strict';
 
+const VERSION = 'v10'; // 公開するたびに sw.js の CACHE と一緒に番号を上げる
+
 const $ = (id) => document.getElementById(id);
 const recBtn = $('recBtn'), recText = $('recText'), statusEl = $('status'), timeEl = $('time');
 const meterCanvas = $('meter'), clipLabel = $('clipLabel'), lamp = $('lamp');
@@ -910,6 +912,8 @@ function updateBulk(recs) {
   $('bulkDel').textContent = `保存済みの${bulkSaved.length}曲を削除`;
   const ids = new Set(bulkAll.map((r) => r.id));
   bulkSent = bulkSent.filter((r) => ids.has(r.id));
+  $('bulkMark').hidden = !bulkUnsaved.length;
+  $('bulkMark').textContent = `未保存の${bulkUnsaved.length}曲を「保存済み」に変える`;
   const partial = bulkUnsaved.length > 0 && bulkUnsaved.length < bulkAll.length;
   $('bulk').hidden = bulkAll.length < 2;
   $('bulkUnsaved').hidden = !partial;
@@ -972,6 +976,13 @@ $('bulkDel').onclick = async () => {
   }
   await renderList();
 };
+$('bulkMark').onclick = async () => {
+  const targets = bulkUnsaved;
+  if (!targets.length || !confirm(`未保存の${targets.length}曲を「保存済み」にしますか？\n\n印を変えるだけで、書き出しはしません。スマホの「ダウンロード」に全部あるのを確認してから押してください。`)) return;
+  setSaved(targets, true);
+  setStatus(`${targets.length}曲を「保存済み」にしました`);
+  await renderList();
+};
 $('bulkYes').onclick = () => { bulkSent = []; updateBulk(bulkAll); };
 $('bulkNo').onclick = async () => {
   setSaved(bulkSent, false);
@@ -993,7 +1004,43 @@ idle();
 window.addEventListener('resize', idle);
 document.fonts?.ready.then(idle);
 navigator.storage?.persist?.();
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+$('version').textContent = VERSION;
+
+/* ---------- 新しい版への更新 ---------- */
+let swReg = null, reloading = false;
+const isIdle = () => !recording && !busy && !bulkSent.length && !(currentAudio && !currentAudio.paused);
+function offerUpdate() {
+  $('update').hidden = !swReg?.waiting;
+  if (swReg?.waiting && isIdle()) swReg.waiting.postMessage('activate');
+}
+if ('serviceWorker' in navigator) {
+  const sw = navigator.serviceWorker;
+  let controlled = !!sw.controller; // 初回の登録では再読み込みしない
+  sw.addEventListener('controllerchange', () => {
+    if (controlled && !reloading && isIdle()) { reloading = true; location.reload(); }
+    controlled = true;
+  });
+  sw.register('sw.js', { updateViaCache: 'none' }).then((reg) => {
+    swReg = reg;
+    if (sw.controller) offerUpdate();
+    reg.addEventListener('updatefound', () => {
+      const next = reg.installing;
+      next.addEventListener('statechange', () => { if (next.state === 'installed' && sw.controller) offerUpdate(); });
+    });
+    // 開きっぱなしでも、アプリに戻ったときに新しい版を確認する
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState !== 'visible') return;
+      reg.update().catch(() => {});
+      offerUpdate();
+    });
+  }).catch(console.error);
+}
+$('updateBtn').onclick = () => {
+  if (recording || busy) return;
+  currentAudio?.pause();
+  bulkSent = [];
+  offerUpdate();
+};
 if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
   setStatus('このブラウザでは録音できません。ChromeかSafariの最新版で開いてください', true);
   recBtn.disabled = true;

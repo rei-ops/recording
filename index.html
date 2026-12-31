@@ -31,6 +31,11 @@
     </div>
   </header>
 
+  <div class="recover" id="update" hidden>
+    <p>新しい版があります</p>
+    <div class="actions"><button class="primary" id="updateBtn">更新する</button></div>
+  </div>
+
   <!-- 01 録音 -->
   <section class="block">
     <div class="block-head"><span class="num dot">01</span><span class="label">録音</span><span class="rule"></span></div>
@@ -106,6 +111,7 @@
     <div class="block-head"><span class="num dot">03</span><span class="label">アーカイブ</span><span class="rule"></span><span class="dot count" id="count">00</span></div>
     <div class="bulk" id="bulk" hidden>
       <div class="actions"><button class="primary" id="bulkUnsaved"></button><button id="bulkAll"></button></div>
+      <button class="link" id="bulkMark" hidden></button>
       <button class="listen bulk-del" id="bulkDel" hidden></button>
       <div class="recover" id="bulkCheck" hidden>
         <p id="bulkMsg" role="status"></p>
@@ -118,7 +124,7 @@
   </section>
 
   <footer class="colophon">
-    <span class="dot">KARAOKE/REC</span>
+    <span class="dot">KARAOKE/REC <span id="version"></span></span>
     <span>録音がネットに送られることはありません</span>
   </footer>
 </main>
